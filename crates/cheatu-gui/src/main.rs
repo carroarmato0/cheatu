@@ -381,8 +381,6 @@ impl NextMode {
 #[derive(Copy, Clone)]
 enum Confirm {
     Unsaved(Pending),
-    /// Remove the cheat with this id.
-    Remove(u64),
     ClearAll,
 }
 
@@ -2820,11 +2818,9 @@ impl eframe::App for CheatuApp {
                 Action::SaveAs => open_dialog = Some(DialogPurpose::SaveTable),
                 Action::ClearAll => self.confirm = Some(Confirm::ClearAll),
                 Action::Set(i, at) => do_set = Some((i, at)),
-                Action::Remove(i) => {
-                    if let Some(e) = self.saved.get(i) {
-                        self.confirm = Some(Confirm::Remove(e.id));
-                    }
-                }
+                // No question: it sat in the middle of the window, far from
+                // the row, and removing several meant a trip there for each.
+                Action::Remove(i) => remove_from_table.push(i),
                 Action::PointerScan(i) => do_ptr_scan = Some(i),
                 Action::Signature(i, at) => do_signature = Some((i, Some(at))),
                 Action::MakeLasting(i, at) => {
@@ -3551,7 +3547,7 @@ impl eframe::App for CheatuApp {
             let mut no = false;
             let title = match c {
                 Confirm::Unsaved(_) => "Unsaved changes",
-                Confirm::Remove(_) | Confirm::ClearAll => "Remove",
+                Confirm::ClearAll => "Remove",
             };
             egui::Window::new(title)
                 .collapsible(false)
@@ -3573,18 +3569,6 @@ impl eframe::App for CheatuApp {
                             if ui.button("Cancel").clicked() {
                                 answer = Some(Answer::Cancel);
                             }
-                        });
-                    }
-                    Confirm::Remove(id) => {
-                        let name = self
-                            .saved
-                            .iter()
-                            .find(|e| e.id == id)
-                            .map_or("this cheat", |e| e.entry.description.as_str());
-                        ui.label(format!("Remove \"{name}\"?"));
-                        ui.horizontal(|ui| {
-                            yes = ui.button("Remove").clicked();
-                            no = ui.button("Cancel").clicked();
                         });
                     }
                     Confirm::ClearAll => {
@@ -3619,12 +3603,6 @@ impl eframe::App for CheatuApp {
                                 }
                             },
                         }
-                    }
-                }
-                Confirm::Remove(id) if yes => {
-                    self.confirm = None;
-                    if let Some(i) = self.saved.iter().position(|e| e.id == id) {
-                        remove_from_table.push(i);
                     }
                 }
                 Confirm::ClearAll if yes => {
@@ -3853,6 +3831,7 @@ impl eframe::App for CheatuApp {
         }
         // Remove in reverse so indices stay valid.
         remove_from_table.sort_unstable();
+        remove_from_table.dedup();
         for i in remove_from_table.into_iter().rev() {
             if i < self.saved.len() {
                 self.saved.remove(i);
