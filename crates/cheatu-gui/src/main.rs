@@ -4178,14 +4178,17 @@ mod tests {
         assert!(app.live.as_ref().unwrap().regions().is_empty());
         assert!(app.maps_pending.is_some());
 
+        // Stand in for the background read, so the map arrives exactly when
+        // the test says: on Linux the real one can finish before the next
+        // line runs.
+        let (tx, rx) = mpsc::channel();
+        app.maps_pending = Some((own_pid(), rx));
         app.resolve_entries();
         assert!(app.saved[0].needs_resolve, "waits for the map");
 
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while app.maps_pending.is_some() && Instant::now() < deadline {
-            app.poll_maps();
-            std::thread::yield_now();
-        }
+        tx.send(read_maps(own_pid())).unwrap();
+        app.poll_maps();
+        assert!(app.maps_pending.is_none());
         assert!(!app.live.as_ref().unwrap().regions().is_empty());
         app.resolve_entries();
         assert!(!app.saved[0].needs_resolve);
