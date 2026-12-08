@@ -34,12 +34,13 @@ use std::time::{Duration, Instant};
 
 use cheatu_core::process::ProcInfo;
 use cheatu_core::scan::{
-    address_hint, AddrHint, Confidence, FirstScan, NextScan, ScanProgress, Scanner, ANY_TYPES,
+    address_hint, AddrHint, Candidate, Confidence, FirstScan, NextScan, ScanProgress, Scanner,
+    ANY_TYPES,
 };
 use cheatu_core::table::{self, CheatTable};
 use cheatu_core::{
-    list_processes, privilege, probe_address, read_maps, region_for, Mem, ProbeOutcome, ScanType,
-    ScanValue,
+    list_processes, privilege, probe_address, read_maps, region_for, Mem, MemoryRegion,
+    ProbeOutcome, ScanType, ScanValue,
 };
 use cheatu_core::{LiveSource, MemSource};
 use cheatu_inject::{agent, detect_dir, find_rpgmaker_games, scan_dir, Engine, FoundGame};
@@ -435,10 +436,23 @@ fn hint_tooltip(h: &AddrHint) -> &'static str {
     }
 }
 
+/// Whether a result set gets region hints: only once narrowed to a few, and
+/// not for an AoB/string scan (`Bytes`), where a text match is the goal.
+fn wants_hints(results: &[Candidate]) -> bool {
+    results.len() <= HINT_THRESHOLD
+        && !results
+            .first()
+            .is_some_and(|c| matches!(c.ty(), ScanType::Bytes(_)))
+}
+
 /// Result of a background scan, handed back to the UI thread.
 struct ScanOutcome {
     scanner: Scanner,
     message: String,
+    /// The memory map for the region hints, read on the scan thread: on
+    /// macOS it takes long enough to freeze the window. `None` when the
+    /// result set gets no hints.
+    regions: Option<Vec<MemoryRegion>>,
 }
 
 /// Which scan the worker thread should run.
@@ -1707,6 +1721,9 @@ impl CheatuApp {
                 Job::Next(cmp, operand) => scanner.next_scan(cmp, operand.as_deref()),
             };
             drop(paused);
+            let regions = wants_hints(scanner.results())
+                .then(|| read_maps(pid).ok())
+                .flatten();
             let message = match res {
                 Ok(()) => format!("{} results.", scanner.count()),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
@@ -1714,26 +1731,29 @@ impl CheatuApp {
                 }
                 Err(e) => format!("Scan error: {e}"),
             };
-            let _ = tx.send(ScanOutcome { scanner, message });
+            let _ = tx.send(ScanOutcome {
+                scanner,
+                message,
+                regions,
+            });
         });
     }
 
-    fn rebuild_display(&mut self) {
+    /// Fill the results table from the scanner. `regions` is a memory map
+    /// already read off the UI thread; without one it is read here when the
+    /// results get hints.
+    fn rebuild_display(&mut self, regions: Option<Vec<MemoryRegion>>) {
         self.display.clear();
         self.show_hints = false;
         if let Some(scanner) = &self.scanner {
             self.result_count = scanner.count();
 
-            // A `Bytes` result set is an AoB/string scan — the hint doesn't
-            // apply (a text match is the goal there). Otherwise, once narrowed,
-            // read the target's maps once and rank each candidate by region.
-            let is_pattern = scanner
-                .results()
-                .first()
-                .is_some_and(|c| matches!(c.ty(), ScanType::Bytes(_)));
-            let regions = (!is_pattern && scanner.count() <= HINT_THRESHOLD)
-                .then(|| read_maps(scanner.pid()).ok())
-                .flatten();
+            // Once narrowed, rank each candidate by its region.
+            let regions = if wants_hints(scanner.results()) {
+                regions.or_else(|| read_maps(scanner.pid()).ok())
+            } else {
+                None
+            };
             self.show_hints = regions.is_some();
 
             for cand in scanner.results().iter().take(MAX_DISPLAY) {
@@ -1786,7 +1806,7 @@ impl CheatuApp {
     fn undo_scan(&mut self) {
         let undone = self.scanner.as_mut().is_some_and(|s| s.undo());
         if undone {
-            self.rebuild_display();
+            self.rebuild_display(None);
             self.status = format!("Undone. {} results.", self.result_count);
         } else {
             self.status = "Nothing to undo.".into();
@@ -1809,7 +1829,7 @@ impl CheatuApp {
             self.scanning = false;
             self.pending = None;
             self.scan_progress = None;
-            self.rebuild_display();
+            self.rebuild_display(outcome.regions);
         }
     }
 
@@ -3930,6 +3950,7 @@ mod tests {
         tx.send(ScanOutcome {
             scanner: Scanner::new(own_pid()).unwrap(),
             message: "1 result.".into(),
+            regions: None,
         })
         .unwrap();
         app.poll_scan();
