@@ -1469,7 +1469,9 @@ impl CheatuApp {
                 self.display.clear();
                 self.result_count = 0;
                 self.status = format!("Attached to {}.", self.game_title());
-                match LiveSource::open(pid) {
+                // The map is read in the background (~300 ms for a big game
+                // on macOS); cheats resolve once it is in.
+                match LiveSource::open_unmapped(pid) {
                     Ok(live) => {
                         self.live = Some(live);
                         self.live_error = None;
@@ -1481,8 +1483,11 @@ impl CheatuApp {
                         self.live_error = Some(why);
                     }
                 }
-                self.live_refreshed = Some(Instant::now());
+                self.live_refreshed = None;
                 self.maps_pending = None;
+                if self.live.is_some() {
+                    self.start_map_read(pid);
+                }
                 // Any background resolve still running read the old process.
                 self.resolve_generation += 1;
                 // A plain address means nothing in another game (or another
@@ -2050,13 +2055,19 @@ impl CheatuApp {
             .live_refreshed
             .is_none_or(|t| t.elapsed() >= REGIONS_REFRESH);
         if stale && self.maps_pending.is_none() {
-            let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(read_maps(pid));
-            });
-            self.maps_pending = Some((pid, rx));
+            self.start_map_read(pid);
         }
         self.live.as_ref()
+    }
+
+    /// Read `pid`'s memory map on a background thread; [`Self::poll_maps`]
+    /// swaps it in.
+    fn start_map_read(&mut self, pid: i32) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_maps(pid));
+        });
+        self.maps_pending = Some((pid, rx));
     }
 
     /// Swap in a memory map read in the background, if one is ready.
@@ -2077,8 +2088,17 @@ impl CheatuApp {
         // Dropped when it read a process we are no longer attached to. On
         // failure keep the old map; resolving reports what is missing.
         if let Some(live) = self.live.as_mut().filter(|l| l.pid() == pid) {
-            if let Ok(regions) = read {
-                live.set_regions(regions);
+            match read {
+                Ok(regions) => live.set_regions(regions),
+                // The first read, at attach: without a map no cheat can
+                // resolve, so say why instead of waiting forever.
+                Err(e) if live.regions().is_empty() => {
+                    let why = format!("cannot read the game's memory for cheats: {e}");
+                    self.status = format!("Attached to {}, but {why}.", self.game_title());
+                    self.live = None;
+                    self.live_error = Some(why);
+                }
+                Err(_) => {}
             }
             self.live_refreshed = Some(Instant::now());
         }
@@ -2128,6 +2148,11 @@ impl CheatuApp {
             return;
         }
         self.poll_maps();
+        // Just attached and the map is still being read: resolving now
+        // would report every module as missing. A process always has a map.
+        if self.live.as_ref().is_none_or(|l| l.regions().is_empty()) {
+            return;
+        }
 
         let due: Vec<usize> = (0..self.saved.len())
             .filter(|&i| {
@@ -4138,6 +4163,31 @@ mod tests {
         // M8: the title stays the detected folder while the field is edited.
         app.rpg.dir = "/somewhere/else".into();
         assert_eq!(app.game_title(), "Sakura Quest");
+    }
+
+    /// Attaching does not wait for the memory map: it arrives in the
+    /// background, and cheats only resolve once it is in.
+    #[test]
+    fn attach_reads_the_map_in_the_background() {
+        let mut app = CheatuApp {
+            saved: vec![cheat("0x1000", "1", false)],
+            ..Default::default()
+        };
+        app.attach(own_pid());
+        assert!(app.live.as_ref().unwrap().regions().is_empty());
+        assert!(app.maps_pending.is_some());
+
+        app.resolve_entries();
+        assert!(app.saved[0].needs_resolve, "waits for the map");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.maps_pending.is_some() && Instant::now() < deadline {
+            app.poll_maps();
+            std::thread::yield_now();
+        }
+        assert!(!app.live.as_ref().unwrap().regions().is_empty());
+        app.resolve_entries();
+        assert!(!app.saved[0].needs_resolve);
     }
 
     /// Making a signature shows its progress on the row, and Detach stops it.

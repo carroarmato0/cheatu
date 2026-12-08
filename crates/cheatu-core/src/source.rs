@@ -26,6 +26,16 @@ impl LiveSource {
         Ok(LiveSource { mem, regions })
     }
 
+    /// Open `pid` without reading its memory map yet: the map starts empty
+    /// until [`Self::set_regions`] or [`Self::refresh_regions`] fills it.
+    /// For callers that read the map on another thread.
+    pub fn open_unmapped(pid: i32) -> io::Result<LiveSource> {
+        Ok(LiveSource {
+            mem: Mem::open(pid)?,
+            regions: Vec::new(),
+        })
+    }
+
     /// The process this reads.
     pub fn pid(&self) -> i32 {
         self.mem.pid()
