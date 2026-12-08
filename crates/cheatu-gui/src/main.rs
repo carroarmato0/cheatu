@@ -3205,150 +3205,169 @@ impl eframe::App for CheatuApp {
             let probe_results = &self.probe_results;
             let saved = &self.saved;
             let res_sort = self.res_sort;
-            let mut table = TableBuilder::new(ui)
-                .striped(true)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                // Fixed widths (not `auto`) so a constantly-changing float in
-                // "Current" can't reflow the row and make the + button jump.
-                // `clip` truncates over-long values instead of widening the cell.
-                // Kept narrow so they plus the "+" column fit in
-                // RESULTS_MIN_WIDTH; wider ones squeezed the "+" out of sight.
-                .column(Column::exact(150.0))
-                .column(Column::exact(72.0).clip(true))
-                .column(Column::exact(96.0).clip(true))
-                .column(Column::exact(96.0).clip(true));
-            if show_hints {
-                table = table.column(Column::exact(104.0).clip(true));
-            }
-            table
-                .column(Column::remainder().at_least(RESULT_ACTIONS_MIN_WIDTH))
-                .header(20.0, |mut header| {
-                    // A sortable header, or a plain one while the list is
-                    // truncated, explaining why it won't sort.
-                    let mut sort_col = |header: &mut egui_extras::TableRow, col, text| {
-                        header.col(|ui| {
-                            if !can_sort {
-                                ui.strong(text).on_hover_text(
-                                    "Narrow the results until they all fit to sort them.",
-                                );
-                            } else if sort_header(ui, text, res_sort == col).clicked() {
-                                new_res_sort = Some(col);
-                            }
-                        });
-                    };
-                    sort_col(&mut header, ResSort::Address, "Address");
-                    sort_col(&mut header, ResSort::Type, "Type");
-                    sort_col(&mut header, ResSort::Previous, "Previous");
-                    header.col(|ui| {
-                        // Not sortable: it's read live, so any order would be
-                        // stale by the next frame.
-                        ui.strong("Current");
-                    });
+            // Scrolls sideways when the window, or a wide My cheats panel,
+            // leaves less room than the fixed columns need, instead of cutting
+            // off the columns on the right (and the + button with them).
+            // Fills the rest of the panel so the scrollbar sits at its bottom
+            // edge rather than right under the last result.
+            egui::ScrollArea::horizontal()
+                .id_salt("results_h")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let mut table = TableBuilder::new(ui)
+                        .striped(true)
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        // Fixed widths (not `auto`) so a constantly-changing float in
+                        // "Current" can't reflow the row and make the + button jump.
+                        // `clip` truncates over-long values instead of widening the cell.
+                        // Kept narrow so they plus the "+" column fit in
+                        // RESULTS_MIN_WIDTH; wider ones squeezed the "+" out of sight.
+                        .column(Column::exact(150.0))
+                        .column(Column::exact(72.0).clip(true))
+                        .column(Column::exact(96.0).clip(true))
+                        .column(Column::exact(96.0).clip(true));
                     if show_hints {
-                        header.col(|ui| {
-                            let resp = if !can_sort {
-                                ui.strong("Region")
-                            } else {
-                                let r = sort_header(ui, "Region", res_sort == ResSort::Region);
-                                if r.clicked() {
-                                    new_res_sort = Some(ResSort::Region);
-                                }
-                                r
+                        table = table.column(Column::exact(104.0).clip(true));
+                    }
+                    table
+                        .column(Column::remainder().at_least(RESULT_ACTIONS_MIN_WIDTH))
+                        .header(20.0, |mut header| {
+                            // A sortable header, or a plain one while the list is
+                            // truncated, explaining why it won't sort.
+                            let mut sort_col = |header: &mut egui_extras::TableRow, col, text| {
+                                header.col(|ui| {
+                                    if !can_sort {
+                                        ui.strong(text).on_hover_text(
+                                            "Narrow the results until they all fit to sort them.",
+                                        );
+                                    } else if sort_header(ui, text, res_sort == col).clicked() {
+                                        new_res_sort = Some(col);
+                                    }
+                                });
                             };
-                            resp.on_hover_text(
+                            sort_col(&mut header, ResSort::Address, "Address");
+                            sort_col(&mut header, ResSort::Type, "Type");
+                            sort_col(&mut header, ResSort::Previous, "Previous");
+                            header.col(|ui| {
+                                // Not sortable: it's read live, so any order would be
+                                // stale by the next frame.
+                                ui.strong("Current");
+                            });
+                            if show_hints {
+                                header.col(|ui| {
+                                    let resp = if !can_sort {
+                                        ui.strong("Region")
+                                    } else {
+                                        let r =
+                                            sort_header(ui, "Region", res_sort == ResSort::Region);
+                                        if r.clicked() {
+                                            new_res_sort = Some(ResSort::Region);
+                                        }
+                                        r
+                                    };
+                                    resp.on_hover_text(
                                 "Which kind of memory the address lives in — a weak guess at \
                                  whether it's the real value. It can't tell apart two \
                                  candidates in the same region; the probe (🧪) can.",
                             );
-                        });
-                    }
-                    header.col(|ui| {
-                        ui.strong("");
-                    });
-                })
-                .body(|body| {
-                    body.rows(20.0, self.display.len(), |mut row| {
-                        let idx = row.index();
-                        let d = &self.display[idx];
-                        let ty = d.prev.ty();
-                        row.col(|ui| {
-                            ui.monospace(format!("0x{:012x}", d.addr));
-                        });
-                        row.col(|ui| {
-                            ui.label(egui::RichText::new(ty.friendly_label()).weak());
-                        });
-                        row.col(|ui| {
-                            ui.monospace(d.prev.to_string());
-                        });
-                        row.col(|ui| {
-                            match scanner_ref.and_then(|s| s.read_typed(d.addr, ty).ok()) {
-                                Some(cur) => {
-                                    // Red when the live value differs from what
-                                    // it was at the last scan — makes the value
-                                    // you just changed jump out.
-                                    let mut text = egui::RichText::new(cur.to_string()).monospace();
-                                    if !cur.approx_eq(&d.prev) {
-                                        text = text.color(err_color(ui));
-                                    }
-                                    ui.label(text);
-                                }
-                                None => {
-                                    ui.monospace("n/a");
-                                }
+                                });
                             }
-                        });
-                        if show_hints {
-                            row.col(|ui| match &d.hint {
-                                Some(h) => {
-                                    // Filled ⚫ for a likely-real value, hollow ⚪
-                                    // (weak) otherwise, matching the mockup.
-                                    let text = if h.confidence == Confidence::Likely {
-                                        egui::RichText::new(format!("⚫ {}", h.label))
-                                            .small()
-                                            .color(egui::Color32::from_rgb(0x4c, 0xaf, 0x50))
-                                    } else {
-                                        egui::RichText::new(format!("⚪ {}", h.label))
-                                            .small()
-                                            .weak()
-                                    };
-                                    ui.label(text).on_hover_text(hint_tooltip(h));
-                                }
-                                None => {
-                                    ui.label(egui::RichText::new("—").weak());
-                                }
+                            header.col(|ui| {
+                                ui.strong("");
                             });
-                        }
-                        row.col(|ui| {
-                            // The button itself says it worked: a note next to
-                            // it would sit over the next row's button.
-                            if cheat_table::already_saved(saved, d.addr, ty) {
-                                ui.add_enabled(false, egui::Button::new("✔"))
-                                    .on_disabled_hover_text("In My cheats");
-                            } else if ui.button("+").on_hover_text("Add to My cheats").clicked() {
-                                add_to_table.push((d.addr, ty));
-                            }
-                            if enable_probe {
-                                let frozen = saved
-                                    .iter()
-                                    .any(|e| e.entry.frozen && e.resolved == Ok(d.addr));
-                                let btn =
-                                    ui.add_enabled(!probe_busy && !frozen, egui::Button::new("🧪"));
-                                let btn = if frozen {
-                                    btn.on_disabled_hover_text("Unfreeze to probe")
-                                } else {
-                                    btn.on_hover_text(
-                                        "Probe: write a test value, wait, read back. \
+                        })
+                        .body(|body| {
+                            body.rows(20.0, self.display.len(), |mut row| {
+                                let idx = row.index();
+                                let d = &self.display[idx];
+                                let ty = d.prev.ty();
+                                row.col(|ui| {
+                                    ui.monospace(format!("0x{:012x}", d.addr));
+                                });
+                                row.col(|ui| {
+                                    ui.label(egui::RichText::new(ty.friendly_label()).weak());
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(d.prev.to_string());
+                                });
+                                row.col(|ui| {
+                                    match scanner_ref.and_then(|s| s.read_typed(d.addr, ty).ok()) {
+                                        Some(cur) => {
+                                            // Red when the live value differs from what
+                                            // it was at the last scan — makes the value
+                                            // you just changed jump out.
+                                            let mut text =
+                                                egui::RichText::new(cur.to_string()).monospace();
+                                            if !cur.approx_eq(&d.prev) {
+                                                text = text.color(err_color(ui));
+                                            }
+                                            ui.label(text);
+                                        }
+                                        None => {
+                                            ui.monospace("n/a");
+                                        }
+                                    }
+                                });
+                                if show_hints {
+                                    row.col(|ui| match &d.hint {
+                                        Some(h) => {
+                                            // Filled ⚫ for a likely-real value, hollow ⚪
+                                            // (weak) otherwise, matching the mockup.
+                                            let text = if h.confidence == Confidence::Likely {
+                                                egui::RichText::new(format!("⚫ {}", h.label))
+                                                    .small()
+                                                    .color(egui::Color32::from_rgb(
+                                                        0x4c, 0xaf, 0x50,
+                                                    ))
+                                            } else {
+                                                egui::RichText::new(format!("⚪ {}", h.label))
+                                                    .small()
+                                                    .weak()
+                                            };
+                                            ui.label(text).on_hover_text(hint_tooltip(h));
+                                        }
+                                        None => {
+                                            ui.label(egui::RichText::new("—").weak());
+                                        }
+                                    });
+                                }
+                                row.col(|ui| {
+                                    // The button itself says it worked: a note next to
+                                    // it would sit over the next row's button.
+                                    if cheat_table::already_saved(saved, d.addr, ty) {
+                                        ui.add_enabled(false, egui::Button::new("✔"))
+                                            .on_disabled_hover_text("In My cheats");
+                                    } else if ui
+                                        .button("+")
+                                        .on_hover_text("Add to My cheats")
+                                        .clicked()
+                                    {
+                                        add_to_table.push((d.addr, ty));
+                                    }
+                                    if enable_probe {
+                                        let frozen = saved
+                                            .iter()
+                                            .any(|e| e.entry.frozen && e.resolved == Ok(d.addr));
+                                        let btn = ui.add_enabled(
+                                            !probe_busy && !frozen,
+                                            egui::Button::new("🧪"),
+                                        );
+                                        let btn = if frozen {
+                                            btn.on_disabled_hover_text("Unfreeze to probe")
+                                        } else {
+                                            btn.on_hover_text(
+                                                "Probe: write a test value, wait, read back. \
                                          A live copy reverts; the real value holds. \
                                          Writes to live game memory.",
-                                    )
-                                };
-                                if btn.clicked() {
-                                    do_probe.push((d.addr, ty.size()));
-                                }
-                            }
-                            match probe_results.get(&d.addr) {
-                                Some(ProbeOutcome::Held) => {
-                                    ui.label(
+                                            )
+                                        };
+                                        if btn.clicked() {
+                                            do_probe.push((d.addr, ty.size()));
+                                        }
+                                    }
+                                    match probe_results.get(&d.addr) {
+                                        Some(ProbeOutcome::Held) => {
+                                            ui.label(
                                         egui::RichText::new("✔ holds")
                                             .small()
                                             .color(egui::Color32::from_rgb(0x4c, 0xaf, 0x50)),
@@ -3357,18 +3376,21 @@ impl eframe::App for CheatuApp {
                                         "Held the test value — likely the real value (or a \
                                          stale copy). Not proof.",
                                     );
-                                }
-                                Some(ProbeOutcome::Reverted) => {
-                                    ui.label(egui::RichText::new("✖ reverted").small().weak())
-                                        .on_hover_text(
-                                            "The game overwrote the test value — a live copy, \
+                                        }
+                                        Some(ProbeOutcome::Reverted) => {
+                                            ui.label(
+                                                egui::RichText::new("✖ reverted").small().weak(),
+                                            )
+                                            .on_hover_text(
+                                                "The game overwrote the test value — a live copy, \
                                              probably not the source.",
-                                        );
-                                }
-                                None => {}
-                            }
+                                            );
+                                        }
+                                        None => {}
+                                    }
+                                });
+                            });
                         });
-                    });
                 });
         });
 
