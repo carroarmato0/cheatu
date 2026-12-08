@@ -2612,7 +2612,7 @@ impl eframe::App for CheatuApp {
         // Some(pid) to elevate-then-attach; None for a plain elevation request.
         let mut elevate_for: Option<i32> = None;
         let mut do_refresh_procs = false;
-        let mut add_to_table: Vec<(u64, ScanType, egui::Rect)> = Vec::new();
+        let mut add_to_table: Vec<(u64, ScanType)> = Vec::new();
         let mut remove_from_table: Vec<usize> = Vec::new();
         let mut clear_table = false;
         let mut open_dialog: Option<DialogPurpose> = None;
@@ -3319,9 +3319,13 @@ impl eframe::App for CheatuApp {
                             });
                         }
                         row.col(|ui| {
-                            let plus = ui.button("+").on_hover_text("Add to My cheats");
-                            if plus.clicked() {
-                                add_to_table.push((d.addr, ty, plus.rect));
+                            // The button itself says it worked: a note next to
+                            // it would sit over the next row's button.
+                            if cheat_table::already_saved(saved, d.addr, ty) {
+                                ui.add_enabled(false, egui::Button::new("✔"))
+                                    .on_disabled_hover_text("In My cheats");
+                            } else if ui.button("+").on_hover_text("Add to My cheats").clicked() {
+                                add_to_table.push((d.addr, ty));
                             }
                             if enable_probe {
                                 let frozen = saved
@@ -3786,12 +3790,11 @@ impl eframe::App for CheatuApp {
         if do_undo {
             self.undo_scan();
         }
-        for (addr, ty, at) in add_to_table {
+        for (addr, ty) in add_to_table {
             if cheat_table::already_saved(&self.saved, addr, ty) {
-                self.feedback.ok(at, "Already in My cheats", Instant::now());
                 continue;
             }
-            self.feedback.ok(at, "✔ Added to My cheats", Instant::now());
+            self.status = format!("Added {addr:#x} to My cheats.");
             // `"module"+offset` when the address is in a module's image, so
             // the entry still works after the game restarts.
             let mut entry = match self.fresh_live() {
