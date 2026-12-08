@@ -2136,7 +2136,12 @@ impl CheatuApp {
             })
             .collect();
         if !due.is_empty() {
-            self.fresh_live();
+            if due
+                .iter()
+                .any(|&i| cheat_table::needs_fresh_map(&self.saved[i]))
+            {
+                self.fresh_live();
+            }
             if let Some(live) = &self.live {
                 for i in due {
                     let e = &mut self.saved[i];

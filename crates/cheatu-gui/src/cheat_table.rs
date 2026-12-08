@@ -66,6 +66,25 @@ impl GuiEntry {
     }
 }
 
+/// Whether re-resolving `e` calls for a fresh memory map: the map only gives
+/// module bases, and a loaded module does not move, so only when it names a
+/// module and its last address is in doubt (never resolved, failed to, its
+/// write failed, or its expression was just edited). A frozen entry that
+/// keeps resolving re-uses the map it has, instead of re-reading it every
+/// second, which takes ~300 ms for a big game on macOS.
+pub fn needs_fresh_map(e: &GuiEntry) -> bool {
+    has_module(&e.entry.address.0) && (e.needs_resolve || e.write_failed || e.resolved.is_err())
+}
+
+fn has_module(e: &Expr) -> bool {
+    match e {
+        Expr::Module(_) => true,
+        Expr::Num(_) | Expr::Aob { .. } => false,
+        Expr::Deref(inner) => has_module(inner),
+        Expr::Add(l, r) | Expr::Sub(l, r) => has_module(l) || has_module(r),
+    }
+}
+
 fn has_aob(e: &Expr) -> bool {
     match e {
         Expr::Aob { .. } => true,
@@ -352,6 +371,27 @@ pub fn processes_named(procs: &[ProcInfo], name: &str) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_map_only_for_a_module_entry_in_doubt() {
+        let row = |expr: &str, resolved: Result<u64, String>| {
+            let mut e = entry_for_address(&[], 0x1000, ScanType::I32);
+            e.address = AddrExpr::parse(expr).unwrap();
+            let mut g = GuiEntry::new(e, true);
+            g.needs_resolve = false;
+            g.resolved = resolved;
+            g
+        };
+        // A frozen module entry that resolves keeps its map.
+        assert!(!needs_fresh_map(&row(r#"[["game"+0x10]+0x8]"#, Ok(0x2000))));
+        // One that does not resolve, or whose write failed, re-reads it.
+        assert!(needs_fresh_map(&row(r#""game"+0x10"#, Err("gone".into()))));
+        let mut failed = row(r#""game"+0x10"#, Ok(0x2000));
+        failed.write_failed = true;
+        assert!(needs_fresh_map(&failed));
+        // A plain address never needs the map.
+        assert!(!needs_fresh_map(&row("0x1000", Err("unreadable".into()))));
+    }
 
     #[test]
     fn cancelled_signature_says_so() {
