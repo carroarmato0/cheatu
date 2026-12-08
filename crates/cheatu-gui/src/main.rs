@@ -124,6 +124,7 @@ const CHEAT_TABLE_MIN_WIDTH: f32 = 260.0;
 const VERSION: &str = env!("CHEATU_VERSION");
 
 fn main() -> eframe::Result<()> {
+    let _trace = cheatu_core::profiling::init();
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_inner_size([1100.0, 700.0])
         // Wide enough for the full header row (tabs, attach status,
@@ -1744,6 +1745,7 @@ impl CheatuApp {
     /// Fill the results table from the scanner. `regions` is a memory map
     /// already read off the UI thread; without one it is read here when the
     /// results get hints.
+    #[tracing::instrument(level = "info", skip_all)]
     fn rebuild_display(&mut self, regions: Option<Vec<MemoryRegion>>) {
         self.display.clear();
         self.show_hints = false;
@@ -2086,6 +2088,7 @@ impl CheatuApp {
     /// module/pointer expressions here on the schedule in
     /// [`cheat_table::due_for_resolve`], `aob(...)` ones only on demand and
     /// on a background thread, one at a time.
+    #[tracing::instrument(level = "info", skip_all)]
     fn resolve_entries(&mut self) {
         let now = Instant::now();
 
@@ -2566,6 +2569,7 @@ impl eframe::App for CheatuApp {
     }
 
     fn update(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
+        let _frame_span = tracing::info_span!("frame").entered();
         use eframe::egui;
 
         self.apply_current_theme(ctx);

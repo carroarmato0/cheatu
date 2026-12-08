@@ -21,8 +21,16 @@ const CHUNK: usize = 1 << 20; // 1 MiB
 /// of 8 and of `CHUNK`, so every slice boundary is value-aligned.
 const WORK_ITEM: u64 = 8 << 20; // 8 MiB
 
-/// Number of worker threads to use for scanning.
+/// Number of worker threads to use for scanning. `CHEATU_SCAN_THREADS`
+/// overrides it, for measuring how a scan scales.
 fn worker_count() -> usize {
+    if let Some(n) = std::env::var("CHEATU_SCAN_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+    {
+        return n;
+    }
     std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
@@ -434,6 +442,7 @@ impl Scanner {
     /// The work is split into fixed-size slices and processed by a pool of
     /// threads sharing one memory handle (`pread` is thread-safe), which makes
     /// scanning a multi-gigabyte process markedly faster on multi-core CPUs.
+    #[tracing::instrument(level = "info", skip_all)]
     pub fn first_scan(&mut self, scan: FirstScan) -> io::Result<()> {
         let scan = without_sign_twins(scan);
         let regions = read_maps(self.pid())?;
@@ -532,6 +541,9 @@ impl Scanner {
             let handles: Vec<_> = (0..threads)
                 .map(|_| {
                     s.spawn(|| {
+                        // One span per thread shows on the timeline how
+                        // many threads actually ran and how evenly.
+                        let _worker = tracing::info_span!("scan worker").entered();
                         let mut buf = vec![0u8; CHUNK];
                         let mut local = Vec::new();
                         loop {
@@ -577,6 +589,7 @@ impl Scanner {
     /// value-based comparisons, `operand` is parsed per candidate type
     /// (`Gt`/`Lt` compare numerically as f64). Candidates whose memory can no
     /// longer be read are dropped. Candidate order is preserved.
+    #[tracing::instrument(level = "info", skip_all)]
     pub fn next_scan(&mut self, cmp: NextScan, operand: Option<&str>) -> io::Result<()> {
         if self.results.is_empty() {
             return Ok(());
@@ -595,6 +608,7 @@ impl Scanner {
                 .chunks(chunk)
                 .map(|group| {
                     s.spawn(move || {
+                        let _worker = tracing::info_span!("next scan worker").entered();
                         let mut buf = [0u8; 8];
                         let mut local = Vec::new();
                         for block in group.chunks(PROGRESS_BLOCK) {

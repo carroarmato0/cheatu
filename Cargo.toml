@@ -19,12 +19,22 @@ authors = ["Christophe Vanlancker"]
 [workspace.dependencies]
 cheatu-core = { path = "crates/cheatu-core" }
 libc = "0.2"
+# Spans for `--features profiling` builds; without a subscriber they cost a
+# relaxed atomic load each.
+tracing = "0.1"
 
 # Optimize release builds: scanning is CPU-bound.
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+# Release speed plus symbols, for sampling profilers (samply, perf,
+# Instruments): `cargo build --profile profiling`. See docs/profiling.md.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
+strip = false
 
 # The integration tests scan whole processes (several GiB on macOS); an
 # unoptimized engine makes them take minutes.

@@ -62,6 +62,7 @@ pub fn make_signature(
 /// contains it, so it can only match where the smallest one did: those
 /// places are checked directly. When the smallest window matches more than
 /// [`MAX_CANDIDATES`] times, each larger window gets its own search.
+#[tracing::instrument(level = "info", skip_all)]
 pub fn make_signature_with(
     src: &dyn MemSource,
     addr: u64,

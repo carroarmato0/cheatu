@@ -86,6 +86,7 @@ struct Root {
 /// shortest first, never passing a location twice. Static locations complete
 /// a chain and are not expanded further. Progress counts the targets of the
 /// current level; a cancel returns [`io::ErrorKind::Interrupted`].
+#[tracing::instrument(level = "info", skip_all)]
 pub fn find_chains(
     map: &PointerMap,
     src: &dyn MemSource,

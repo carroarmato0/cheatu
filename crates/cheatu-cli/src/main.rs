@@ -13,6 +13,7 @@ use cheatu_core::LiveSource;
 use cheatu_core::{list_processes, ScanType};
 
 fn main() {
+    let _trace = cheatu_core::profiling::init();
     let mut args = std::env::args().skip(1).peekable();
     let mut start_pid: Option<i32> = None;
     while let Some(arg) = args.next() {

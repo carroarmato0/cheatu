@@ -57,6 +57,7 @@ impl PointerMap {
     /// [`failed_chunks`](Self::failed_chunks)); the build fails only when at
     /// least half of the chunks fail, which means the target exited or access
     /// was lost. A cancel returns [`io::ErrorKind::Interrupted`].
+    #[tracing::instrument(level = "info", skip_all)]
     pub fn build(
         src: &dyn MemSource,
         settings: &PtrScanSettings,

@@ -72,6 +72,7 @@ pub fn region_for(regions: &[MemoryRegion], addr: u64) -> Option<&MemoryRegion> 
 
 /// Read the memory map of `pid`, sorted by address (`/proc/<pid>/maps` on
 /// Linux, the Mach VM region list on macOS).
+#[tracing::instrument(level = "info", skip_all, fields(pid))]
 pub fn read_maps(pid: i32) -> io::Result<Vec<MemoryRegion>> {
     crate::sys::read_maps(pid)
 }

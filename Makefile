@@ -1,6 +1,7 @@
 # cheatu — developer and packaging targets.
 #
 # Development:   make build | test | lint | run-gui | run-cli
+#                make profile-gui | bench-scan (see docs/profiling.md)
 #                make testbed                 (target game for trying cheatu)
 # Install:       sudo make install            (PREFIX=/usr/local by default)
 # Packaging:     make packages                (deb + rpm + AppImage, in a container)
@@ -64,6 +65,17 @@ lint: fmt-check clippy ## fmt-check + clippy
 .PHONY: run-gui
 run-gui: ## Build and run the GUI
 	cargo run --release -p cheatu-gui
+
+.PHONY: profile-gui
+profile-gui: ## Run the GUI recording a timeline to cheatu-trace.json
+	cargo build --profile profiling -p cheatu-gui --features profiling
+	CHEATU_TRACE=cheatu-trace.json ./target/profiling/cheatu-gui
+
+.PHONY: bench-scan
+bench-scan: ## Time a 2 GiB scan of itself at 1, 4 and all threads
+	cargo build --release -p cheatu-core --example bench_scan
+	for t in 1 4 0; do echo "== threads: $$t (0 = all)"; \
+		CHEATU_SCAN_THREADS=$$t ./target/release/examples/bench_scan 2048; done
 
 .PHONY: run-cli
 run-cli: ## Build and run the CLI

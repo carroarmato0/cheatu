@@ -12,6 +12,10 @@ authors.workspace = true
 name = "cheatu"
 path = "src/main.rs"
 
+[features]
+# Record a timeline of where time goes; see docs/profiling.md.
+profiling = ["cheatu-core/profiling"]
+
 [dependencies]
 cheatu-core.workspace = true
 

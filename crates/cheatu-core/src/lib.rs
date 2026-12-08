@@ -21,6 +21,7 @@ pub mod mem;
 pub mod pointer_scan;
 pub mod privilege;
 pub mod process;
+pub mod profiling;
 pub mod scan;
 pub mod signature;
 pub mod source;
