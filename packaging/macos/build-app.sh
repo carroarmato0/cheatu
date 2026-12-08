@@ -6,6 +6,10 @@
 # root keeps the generic "exec" icon). Uses only tools that ship with macOS.
 #
 # Usage: packaging/macos/build-app.sh [version]
+#
+# UNIVERSAL=1 builds for Apple Silicon and Intel and joins them with lipo
+# (needs `rustup target add aarch64-apple-darwin x86_64-apple-darwin`).
+# ZIP=1 also packs the bundle as dist/cheatu-<version>-macos-universal.zip.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -13,11 +17,20 @@ VERSION="${1:-$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')}"
 APP=dist/cheatu.app
 SVG=packaging/assets/io.github.carroarmato0.cheatu.svg
 
-cargo build --release --locked -p cheatu-gui
-
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-install -m755 target/release/cheatu-gui "$APP/Contents/MacOS/cheatu-gui"
+if [ "${UNIVERSAL:-0}" = 1 ]; then
+	for target in aarch64-apple-darwin x86_64-apple-darwin; do
+		cargo build --release --locked -p cheatu-gui --target "$target"
+	done
+	lipo -create -output "$APP/Contents/MacOS/cheatu-gui" \
+		target/aarch64-apple-darwin/release/cheatu-gui \
+		target/x86_64-apple-darwin/release/cheatu-gui
+	chmod 755 "$APP/Contents/MacOS/cheatu-gui"
+else
+	cargo build --release --locked -p cheatu-gui
+	install -m755 target/release/cheatu-gui "$APP/Contents/MacOS/cheatu-gui"
+fi
 sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist >"$APP/Contents/Info.plist"
 
 # Rasterise the SVG into an .iconset (sips handles SVG) and pack it as .icns.
@@ -34,4 +47,13 @@ rm -rf "$(dirname "$ICONSET")"
 # Ad-hoc sign so the bundle (not just the binary) has a valid signature.
 codesign --force --sign - "$APP"
 
-echo "Built $APP ($VERSION)"
+echo "Built $APP ($VERSION): $(lipo -archs "$APP/Contents/MacOS/cheatu-gui")"
+
+if [ "${ZIP:-0}" = 1 ]; then
+	ZIPFILE="dist/cheatu-$VERSION-macos-universal.zip"
+	[ "${UNIVERSAL:-0}" = 1 ] || ZIPFILE="dist/cheatu-$VERSION-macos-$(uname -m).zip"
+	rm -f "$ZIPFILE"
+	# ditto keeps the signature and permissions, unlike plain zip.
+	ditto -c -k --keepParent "$APP" "$ZIPFILE"
+	echo "Packed $ZIPFILE"
+fi

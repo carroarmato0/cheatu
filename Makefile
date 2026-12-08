@@ -9,6 +9,7 @@
 #                make flatpak | snap          (host tools: flatpak-builder / snapcraft)
 #                make aur-srcinfo             (regenerate packaging/aur/.SRCINFO)
 #                make macos-app               (dist/cheatu.app, on a Mac)
+#                make macos-release           (universal .app + .zip, on a Mac)
 #
 # Run `make help` for the annotated list.
 
@@ -179,6 +180,11 @@ snap: ## Build the snap (needs snapcraft)
 .PHONY: macos-app
 macos-app: ## Build dist/cheatu.app (macOS only)
 	packaging/macos/build-app.sh $(VERSION)
+
+.PHONY: macos-release
+macos-release: ## Build a universal (Apple Silicon + Intel) dist/cheatu.app and its .zip
+	rustup target add aarch64-apple-darwin x86_64-apple-darwin
+	UNIVERSAL=1 ZIP=1 packaging/macos/build-app.sh $(VERSION)
 
 # ---------------------------------------------------------------------------
 # AUR

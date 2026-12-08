@@ -1,8 +1,27 @@
 # macOS
 
-cheatu runs on macOS (Apple Silicon; Intel should work but is untested) with
-the same CLI and GUI as on Linux. There are no prebuilt macOS packages yet, so
-build it from source.
+cheatu runs on macOS with the same CLI and GUI as on Linux. It is developed
+and tested on Apple Silicon; the Intel build starts, but scanning on an Intel
+Mac is untested.
+
+## Installing
+
+Each release has a universal app bundle that runs natively on Apple Silicon
+and Intel Macs: `cheatu-<version>-macos-universal.zip` on the
+[releases page](https://github.com/carroarmato0/cheatu/releases/latest).
+Unzip it and drag **cheatu.app** to Applications.
+
+The app is ad-hoc signed but not notarized by Apple, so the first launch is
+blocked ("cannot be opened because Apple cannot check it for malicious
+software"). Allow it once, either way:
+
+- right-click **cheatu.app**, choose **Open**, then **Open** again (on macOS
+  15 and later: try to open it, then **System Settings → Privacy & Security
+  → Open Anyway**);
+- or remove the download's quarantine flag:
+  `xattr -dr com.apple.quarantine /Applications/cheatu.app`.
+
+The download holds the GUI only. For the `cheatu` CLI, build from source.
 
 ## Building
 
@@ -21,6 +40,9 @@ For the GUI, build an app bundle instead of running the bare binary:
 make macos-app        # → dist/cheatu.app (ad-hoc signed)
 open dist/cheatu.app  # or drag it to /Applications
 ```
+
+`make macos-release` builds the universal bundle the releases ship (Apple
+Silicon and Intel, joined with `lipo`) plus its `.zip`.
 
 The bundle carries the cheatu icon, so the Dock shows it for the elevated
 instance too; a bare `cheatu-gui` running as root gets the generic "exec" icon.

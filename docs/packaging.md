@@ -23,7 +23,8 @@ make help         # the full list
 
 On macOS, install the toolchain with `brew install rustup && rustup default
 stable` and build the same way; see the [macOS guide](macos.md). The packaging
-targets below are Linux-only.
+targets below are Linux-only; the macOS app bundle is `make macos-app`, or
+`make macos-release` for the universal bundle and `.zip` the releases ship.
 
 ## Packaging
 
@@ -76,8 +77,8 @@ game's own files.
 - `.github/workflows/ci.yml` runs `fmt`, `clippy`, tests, and a release build
   on every push and pull request, plus `clippy` and tests on macOS.
 - `.github/workflows/release.yml` fires when a `v*` tag is pushed: it builds
-  every package format and attaches the artifacts to the GitHub Release for that
-  tag.
+  every package format, plus the universal macOS app on a macOS runner, and
+  attaches the artifacts to the GitHub Release for that tag.
 
 Cutting a release:
 

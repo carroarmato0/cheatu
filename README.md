@@ -57,7 +57,7 @@ a native GUI — plus a dedicated, stable backend for RPG Maker MV/MZ games.
 ## 📦 Installation
 
 Each [release](https://github.com/carroarmato0/cheatu/releases) ships prebuilt
-packages. Pick whichever suits your distro:
+packages. Pick whichever suits your system:
 
 | Format | Install |
 |--------|---------|
@@ -67,8 +67,9 @@ packages. Pick whichever suits your distro:
 | **AppImage** (any distro) | `chmod +x cheatu-*.AppImage && ./cheatu-*.AppImage` |
 | **Flatpak** | `flatpak install ./cheatu.flatpak` |
 | **Snap** | `sudo snap install --classic ./cheatu_*.snap` |
+| **macOS** (Apple Silicon + Intel) | unzip `cheatu-<ver>-macos-universal.zip`, drag **cheatu.app** to Applications (see below) |
 
-Every package installs three binaries — `cheatu` (CLI), `cheatu-gui` (GUI), and
+Every Linux package installs three binaries — `cheatu` (CLI), `cheatu-gui` (GUI), and
 `cheatu-inject` (RPG Maker backend) — plus a desktop entry and icon.
 
 > **Which one?** For the memory scanner, prefer the native `.deb`/`.rpm`, the
@@ -78,9 +79,14 @@ Every package installs three binaries — `cheatu` (CLI), `cheatu-gui` (GUI), an
 
 Prefer to build it yourself? See **[Building & packaging](docs/packaging.md)**.
 
-**macOS** has no prebuilt package yet: build it with `cargo build --release`
-— see the **[macOS guide](docs/macos.md)** for setup, privileges and the
-hardened-runtime caveat.
+**macOS** (Apple Silicon and Intel): download
+`cheatu-<version>-macos-universal.zip` from the
+[latest release](https://github.com/carroarmato0/cheatu/releases/latest),
+unzip it and drag **cheatu.app** to Applications. It is not notarized, so
+macOS blocks the first launch: right-click the app and choose **Open**, or run
+`xattr -dr com.apple.quarantine /Applications/cheatu.app`. The download is the
+GUI only; the CLI is built from source. See the **[macOS guide](docs/macos.md)**
+for privileges and the hardened-runtime caveat.
 
 ## 🚀 Quick start
 

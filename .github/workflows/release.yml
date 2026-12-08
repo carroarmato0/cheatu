@@ -83,6 +83,33 @@ jobs:
         with:
           files: ${{ steps.build.outputs.snap }}
 
+  # ---- macOS app (universal: Apple Silicon + Intel) ----------------------
+  # Ad-hoc signed, not notarized: Gatekeeper blocks it until the user allows
+  # it once (see docs/macos.md).
+  macos:
+    name: macOS app
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Build universal app bundle
+        run: UNIVERSAL=1 ZIP=1 packaging/macos/build-app.sh "${GITHUB_REF_NAME#v}"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-app
+          path: dist/*.zip
+
+      - name: Attach to release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*-macos-universal.zip
+
   # ---- AUR (optional) ---------------------------------------------------
   # Publishes packaging/aur/PKGBUILD to the AUR. Requires an SSH key stored in
   # the AUR_SSH_PRIVATE_KEY secret and an existing `cheatu` AUR package. Runs
