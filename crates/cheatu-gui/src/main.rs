@@ -1356,6 +1356,9 @@ struct CheatuApp {
     live: Option<LiveSource>,
     /// When `live`'s memory map was last re-read.
     live_refreshed: Option<Instant>,
+    /// A re-read of `live`'s memory map running in the background, and the
+    /// process it reads.
+    maps_pending: Option<(i32, Receiver<std::io::Result<Vec<MemoryRegion>>>)>,
     /// When the attached game was last checked for having exited.
     alive_checked: Option<Instant>,
     /// The one `aob(...)` resolve running in the background.
@@ -1480,6 +1483,7 @@ impl CheatuApp {
                     }
                 }
                 self.live_refreshed = Some(Instant::now());
+                self.maps_pending = None;
                 // Any background resolve still running read the old process.
                 self.resolve_generation += 1;
                 // A plain address means nothing in another game (or another
@@ -2035,17 +2039,49 @@ impl CheatuApp {
     }
 
     /// The live source with a memory map at most [`REGIONS_REFRESH`] old.
+    ///
+    /// Never waits: a stale map is re-read on a background thread (on macOS
+    /// that takes hundreds of milliseconds for a big game) and swapped in by
+    /// [`Self::poll_maps`]; until then the previous map is used.
     fn fresh_live(&mut self) -> Option<&LiveSource> {
-        let live = self.live.as_mut()?;
+        self.poll_maps();
+        let pid = self.live.as_ref()?.pid();
         let stale = self
             .live_refreshed
             .is_none_or(|t| t.elapsed() >= REGIONS_REFRESH);
-        if stale {
-            // On failure keep the old map; resolving reports what is missing.
-            let _ = live.refresh_regions();
-            self.live_refreshed = Some(Instant::now());
+        if stale && self.maps_pending.is_none() {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(read_maps(pid));
+            });
+            self.maps_pending = Some((pid, rx));
         }
         self.live.as_ref()
+    }
+
+    /// Swap in a memory map read in the background, if one is ready.
+    fn poll_maps(&mut self) {
+        let Some((pid, rx)) = &self.maps_pending else {
+            return;
+        };
+        let read = match rx.try_recv() {
+            Ok(read) => read,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.maps_pending = None;
+                return;
+            }
+        };
+        let pid = *pid;
+        self.maps_pending = None;
+        // Dropped when it read a process we are no longer attached to. On
+        // failure keep the old map; resolving reports what is missing.
+        if let Some(live) = self.live.as_mut().filter(|l| l.pid() == pid) {
+            if let Ok(regions) = read {
+                live.set_regions(regions);
+            }
+            self.live_refreshed = Some(Instant::now());
+        }
     }
 
     /// Re-resolve the cheat table's address expressions that are due:
@@ -2090,6 +2126,7 @@ impl CheatuApp {
         if self.live.is_none() {
             return;
         }
+        self.poll_maps();
 
         let due: Vec<usize> = (0..self.saved.len())
             .filter(|&i| {
@@ -3855,6 +3892,7 @@ impl eframe::App for CheatuApp {
         if self.scanner.is_some()
             || self.scanning
             || self.aob_pending.is_some()
+            || self.maps_pending.is_some()
             || self.sig_pending.is_some()
             || self.pointer_window.as_ref().is_some_and(|w| w.busy())
             || self.wizard.as_ref().is_some_and(|w| w.needs_repaint())
@@ -3936,6 +3974,37 @@ mod tests {
         assert_eq!(app.rpg_pick, RpgPick::Memory);
         assert_eq!(app.attached_rpg, Some(cheatu_inject::Engine::RpgMakerMZ));
         assert_eq!(screen::screen(&app.screen_state()), Screen::Guided);
+    }
+
+    /// A memory map read in the background is swapped in, unless it read
+    /// another process than the one attached now.
+    #[test]
+    fn background_map_only_applies_to_its_process() {
+        let pid = own_pid();
+        let mut app = CheatuApp {
+            live: Some(LiveSource::open(pid).unwrap()),
+            ..Default::default()
+        };
+        assert!(!app.live.as_ref().unwrap().regions().is_empty());
+
+        let (tx, rx) = mpsc::channel();
+        app.maps_pending = Some((pid + 1, rx));
+        tx.send(Ok(Vec::new())).unwrap();
+        app.poll_maps();
+        assert!(app.maps_pending.is_none());
+        assert!(
+            !app.live.as_ref().unwrap().regions().is_empty(),
+            "another process's map is dropped"
+        );
+
+        let (tx, rx) = mpsc::channel();
+        app.maps_pending = Some((pid, rx));
+        app.poll_maps();
+        assert!(app.maps_pending.is_some(), "still reading: keep waiting");
+        tx.send(Ok(Vec::new())).unwrap();
+        app.poll_maps();
+        assert!(app.live.as_ref().unwrap().regions().is_empty());
+        assert!(app.live_refreshed.is_some());
     }
 
     /// I2: a search that finishes after Detach must not bring the old game back.

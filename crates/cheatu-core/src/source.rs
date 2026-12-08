@@ -36,6 +36,12 @@ impl LiveSource {
         self.regions = read_maps(self.mem.pid())?;
         Ok(())
     }
+
+    /// Take a memory map read elsewhere, e.g. on a background thread: on
+    /// macOS reading the map of a big game takes hundreds of milliseconds.
+    pub fn set_regions(&mut self, regions: Vec<MemoryRegion>) {
+        self.regions = regions;
+    }
 }
 
 impl MemSource for LiveSource {
