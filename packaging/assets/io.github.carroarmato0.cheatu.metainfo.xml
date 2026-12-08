@@ -48,6 +48,22 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.3.0" date="2026-12-09">
+      <description>
+        <p>Smoother on big games: the window no longer freezes while cheatu
+           reads the game's memory map, after a scan, when adding a result
+           to My cheats or when attaching, and the map is no longer re-read
+           every second while cheats are frozen.</p>
+        <p>Quicker editing of My cheats: adding a result no longer covers the
+           next row's button, and a single cheat is removed without asking.
+           The results list scrolls sideways when the My cheats panel leaves
+           too little room.</p>
+        <p>Pausing the game during a scan is now off by default, since some
+           big games do not cope with being suspended.</p>
+        <p>Profiling: an optional build records a timeline of where cheatu
+           spends its time.</p>
+      </description>
+    </release>
     <release version="1.2.0" date="2026-11-17">
       <description>
         <p>macOS: cheatu now runs on macOS, with a native admin prompt for
