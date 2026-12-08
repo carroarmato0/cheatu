@@ -18,10 +18,11 @@
   CPU) that share one memory handle (`/proc/<pid>/mem` with thread-safe
   `pread` on Linux, the task port on macOS). A ~1 GiB
   process scans in well under a second on a typical multi-core machine.
-- **Pause target while scanning** (checkbox, on by default): cheatu sends the
+- **Pause target while scanning** (checkbox, off by default): cheatu sends the
   process `SIGSTOP` for the duration of the scan and `SIGCONT` right after, so
-  values can't move mid-scan and there's no CPU contention. Turn it off if you
-  need the game to keep running during the scan.
+  values can't move mid-scan and there's no CPU contention. It is off by
+  default because some big games do not cope with being suspended; turn it on
+  for a game that does.
 
 ## Workspace layout
 

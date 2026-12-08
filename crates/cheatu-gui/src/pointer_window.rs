@@ -291,7 +291,7 @@ impl PointerWindow {
             target_pid: None,
             entry_ty: None,
             value_ty: ScanType::I32,
-            pause_target: true,
+            pause_target: false,
             depth: d.max_depth.to_string(),
             max_offset: format!("{:#x}", d.max_offset),
             alignment: d.alignment.to_string(),

@@ -30,7 +30,7 @@ a native GUI — plus a dedicated, stable backend for RPG Maker MV/MZ games.
 ## ✨ Features
 
 - 🔎 **Fast, multithreaded scanning** — a ~1 GiB process scans in well under a
-  second; the target is paused during the scan so values can't move.
+  second; optionally pauses the target during the scan so values can't move.
 - 🖥️ **Native GUI, no GTK/Qt** — pure Rust (egui/eframe on winit + OpenGL), so it
   runs identically on **Wayland and Xorg**, under **KDE, GNOME, and standalone
   window managers**.

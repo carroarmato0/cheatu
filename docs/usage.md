@@ -154,8 +154,9 @@ Tick **Advanced** for the memory scanner and the full cheat table.
    value (or range) is above the signed maximum — so a counter that later
    grows past 2,147,483,647 drops out of an **Any** search; search it again as
    **4 Bytes** without **Signed**. **Signed** switches integer
-   signedness; **Pause the game while searching** freezes the target so values
-   can't move.
+   signedness; **Pause the game while searching** (off by default, as some big
+   games do not cope with being suspended) freezes the target so values can't
+   move.
 2. Let the value change in-game, pick a **Compare** comparison
    (equal / greater / less / increased / decreased / changed / unchanged),
    and click **Narrow down** — or press Enter again — to narrow the list.

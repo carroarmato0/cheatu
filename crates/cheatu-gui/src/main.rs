@@ -164,7 +164,8 @@ fn main() -> eframe::Result<()> {
             let system_theme =
                 SystemTheme::start(theme == ThemePref::System, move || ctx.request_repaint());
             Ok(Box::new(CheatuApp {
-                pause_while_scanning: true,
+                // Off: some big games do not cope with being suspended.
+                pause_while_scanning: false,
                 theme,
                 system_theme: Some(system_theme),
                 advanced: settings.advanced,
