@@ -119,19 +119,34 @@ jobs:
   # ---- AUR (optional) ---------------------------------------------------
   # Publishes packaging/aur/PKGBUILD to the AUR. Requires an SSH key stored in
   # the AUR_SSH_PRIVATE_KEY secret and an existing `cheatu` AUR package. Runs
-  # only on the canonical repo; never blocks the release if it fails.
+  # only on the canonical repo; never blocks the release if it fails. Without
+  # the secret it skips publishing (with a notice) instead of failing.
   aur:
     name: AUR
     runs-on: ubuntu-latest
     if: github.repository == 'carroarmato0/cheatu' && github.ref_type == 'tag'
     continue-on-error: true
     steps:
+      # A job's `if` cannot read secrets, so check for the key in a step.
+      - name: Check for the AUR key
+        id: key
+        env:
+          AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [ -n "$AUR_KEY" ]; then
+            echo "present=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::notice::AUR_SSH_PRIVATE_KEY is not set; skipping the AUR publish."
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.key.outputs.present == 'true'
 
       # GitHub generates the source tarball when the tag is pushed, so its
       # checksum can only be known here. Without this the PKGBUILD would ship
       # the previous release's sum and every AUR build would fail on it.
       - name: Set pkgver and checksum from tag
+        if: steps.key.outputs.present == 'true'
         run: |
           url="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz"
           sum=$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1)
@@ -139,6 +154,7 @@ jobs:
           sed -i "s/^sha256sums=.*/sha256sums=('$sum')/" packaging/aur/PKGBUILD
 
       - name: Publish to AUR
+        if: steps.key.outputs.present == 'true'
         uses: KSXGitHub/github-actions-deploy-aur@v2.7.2
         with:
           pkgname: cheatu
