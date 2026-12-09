@@ -685,14 +685,14 @@ dependencies = [
 
 [[package]]
 name = "cheatu-cli"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "cheatu-core",
 ]
 
 [[package]]
 name = "cheatu-core"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "libc",
  "mach2",
@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "cheatu-gui"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "cheatu-core",
  "cheatu-inject",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "cheatu-inject"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "serde_json",
  "tungstenite",
@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "cheatu-testbed"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "cheatu-core",
 ]
