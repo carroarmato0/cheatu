@@ -21,7 +21,9 @@ use eframe::egui;
 
 use crate::cheat_table::{module_offset_expr, savable_value, value_text};
 use crate::pointer_window::{phase_label, resume_if_paused, PauseSlot, Paused, Phase};
-use crate::wizard::{Input, Step, VerifyPhase, Wizard, WizardBackend, MAX_CANDIDATES, MAX_CHAINS};
+use crate::wizard::{
+    Input, Kind, Step, VerifyPhase, Wizard, WizardBackend, MAX_CANDIDATES, MAX_CHAINS,
+};
 
 /// How often `WaitRestart` looks for the restarted game.
 pub const RESTART_POLL: Duration = Duration::from_secs(2);
@@ -168,8 +170,8 @@ pub struct RealBackend {
     live: LiveSource,
     process: String,
     activity: Arc<Activity>,
-    /// The type of the last first scan.
-    ty: ScanType,
+    /// The types of the last first scan, likeliest first.
+    types: Vec<ScanType>,
     /// Values replaced by `poke`, for `restore`.
     poked: HashMap<u64, ScanValue>,
     chains: Vec<PointerChain>,
@@ -191,7 +193,7 @@ impl RealBackend {
             live,
             process,
             activity,
-            ty: ScanType::I32,
+            types: vec![ScanType::I32],
             poked: HashMap::new(),
             chains: Vec::new(),
             known: Vec::new(),
@@ -225,37 +227,55 @@ impl RealBackend {
         self.scanner.read_typed(addr, ty).ok()
     }
 
-    /// The type a candidate is tracked as.
     /// Record the pids that are not a restart of the game (see
     /// [`known_pids`]).
     fn record_known(&mut self) {
         self.known = known_pids(&list_processes(), &self.process, self.pid());
     }
 
-    fn ty_at(&self, addr: u64) -> ScanType {
-        self.scanner
-            .results()
-            .iter()
-            .find(|c| c.addr == addr)
-            .map(|c| c.ty())
-            .unwrap_or(self.ty)
+    /// The number of candidate addresses. An "Any" scan can hold one
+    /// address once per type; past [`DEDUP_LIMIT`] results the raw count is
+    /// close enough (it only has to tell "many" from "a few").
+    fn count(&self) -> usize {
+        let n = self.scanner.count();
+        if self.types.len() == 1 || n > DEDUP_LIMIT {
+            n
+        } else {
+            unique_addrs(self.scanner.results().iter().map(|c| c.addr)).len()
+        }
     }
 }
 
+/// Above this many results [`RealBackend::count`] skips removing repeats.
+const DEDUP_LIMIT: usize = 10_000;
+
+/// `addrs` without repeats, in first-seen order.
+fn unique_addrs(addrs: impl Iterator<Item = u64>) -> Vec<u64> {
+    let mut seen = std::collections::HashSet::new();
+    addrs.filter(|a| seen.insert(*a)).collect()
+}
+
+/// Of the types an address was found as, the one listed first in `order`
+/// (an "Any" scan lists the likeliest first: a 4-byte counter also reads as
+/// an 8-byte one when the next 4 bytes are zero, but is not one).
+fn preferred_type(found: impl Iterator<Item = ScanType>, order: &[ScanType]) -> Option<ScanType> {
+    found.min_by_key(|t| order.iter().position(|o| o == t).unwrap_or(usize::MAX))
+}
+
 impl WizardBackend for RealBackend {
-    fn first_scan(&mut self, ty: ScanType, value: &str) -> io::Result<usize> {
+    fn first_scan(&mut self, types: &[ScanType], value: &str) -> io::Result<usize> {
         self.activity.set(Stage::Scan);
-        self.ty = ty;
+        self.types = types.to_vec();
         self.scanner.reset();
         {
             let _paused = self.pause_guard();
             self.scanner.first_scan(FirstScan::Value {
                 value: value.trim().to_string(),
-                types: vec![ty],
+                types: types.to_vec(),
             })?;
         }
         self.refresh();
-        Ok(self.scanner.count())
+        Ok(self.count())
     }
 
     fn next_scan(&mut self, cmp: NextScan, value: Option<&str>) -> io::Result<usize> {
@@ -265,21 +285,36 @@ impl WizardBackend for RealBackend {
             self.scanner.next_scan(cmp, value.map(str::trim))?;
         }
         self.refresh();
-        Ok(self.scanner.count())
+        Ok(self.count())
     }
 
     fn candidates(&self) -> Vec<u64> {
-        self.scanner.results().iter().map(|c| c.addr).collect()
+        unique_addrs(self.scanner.results().iter().map(|c| c.addr))
+    }
+
+    fn type_at(&self, addr: u64) -> ScanType {
+        let found = self
+            .scanner
+            .results()
+            .iter()
+            .filter(|c| c.addr == addr)
+            .map(|c| c.ty());
+        preferred_type(found, &self.types).unwrap_or(self.types[0])
     }
 
     fn probe(&mut self, addr: u64) -> io::Result<ProbeOutcome> {
         self.activity.set(Stage::Probe);
-        probe_address(&self.mem, addr, self.ty_at(addr).size(), crate::PROBE_WAIT)
+        probe_address(
+            &self.mem,
+            addr,
+            self.type_at(addr).size(),
+            crate::PROBE_WAIT,
+        )
     }
 
     fn poke(&mut self, addr: u64) -> io::Result<()> {
         self.activity.set(Stage::Probe);
-        let cur = self.scanner.read_typed(addr, self.ty_at(addr))?;
+        let cur = self.scanner.read_typed(addr, self.type_at(addr))?;
         let new =
             plus_one(&cur).ok_or_else(|| io::Error::other("this type cannot take a test value"))?;
         self.scanner.write_value(addr, &new)?;
@@ -365,7 +400,9 @@ struct View {
     error: Option<String>,
     session_only: bool,
     can_keep_plain: bool,
-    ty: ScanType,
+    kind: Kind,
+    /// The value's type, once known (see [`Wizard::value_type`]).
+    ty: Option<ScanType>,
     pid: i32,
     /// The address chosen so far.
     chosen: Option<u64>,
@@ -379,15 +416,20 @@ struct View {
 fn view_of(inner: &mut Inner) -> View {
     let ty = inner.wizard.value_type();
     let b = &mut inner.backend;
-    let text = |b: &RealBackend, a: u64| b.read(a, ty).map(|v| value_text(&v));
+    let text = |b: &RealBackend, a: u64, t: ScanType| b.read(a, t).map(|v| value_text(&v));
     let values = match &inner.wizard.step {
-        Step::Verify { remaining, .. } => remaining.iter().map(|&a| text(b, a)).collect(),
+        // Each candidate in the type it was found as ("Any" mixes them).
+        Step::Verify { remaining, .. } => remaining
+            .iter()
+            .map(|&a| text(b, a, b.type_at(a)))
+            .collect(),
         _ => Vec::new(),
     };
     let current = match &inner.wizard.step {
         Step::Save { expr } => {
             b.refresh();
-            expr.resolve(&b.live).ok().and_then(|a| text(b, a))
+            let t = ty.unwrap_or_default();
+            expr.resolve(&b.live).ok().and_then(|a| text(b, a, t))
         }
         _ => None,
     };
@@ -396,6 +438,7 @@ fn view_of(inner: &mut Inner) -> View {
         error: inner.wizard.error.clone(),
         session_only: inner.wizard.is_session_only(),
         can_keep_plain: inner.wizard.can_keep_plain_address(),
+        kind: inner.wizard.kind(),
         ty,
         pid: b.pid(),
         chosen: inner.wizard.chosen_address(),
@@ -475,8 +518,8 @@ pub struct WizardWindow {
     activity: Arc<Activity>,
     view: View,
     job: Option<Job>,
-    /// Type picked on the first step.
-    ty: ScanType,
+    /// Kind of number picked on the first step.
+    kind: Kind,
     value: String,
     name: String,
     save_value: String,
@@ -501,9 +544,11 @@ impl WizardWindow {
     pub fn new(pid: i32, process: String) -> io::Result<WizardWindow> {
         let activity = Arc::new(Activity::default());
         let backend = RealBackend::new(pid, process, activity.clone())?;
-        let ty = ScanType::I32;
+        // "Any" asks nothing of someone who does not know how the game
+        // stores the number.
+        let kind = Kind::Any;
         let mut inner = Inner {
-            wizard: Wizard::new(ty),
+            wizard: Wizard::new(kind),
             backend,
         };
         let view = view_of(&mut inner);
@@ -513,7 +558,7 @@ impl WizardWindow {
             activity,
             view,
             job: None,
-            ty,
+            kind,
             value: String::new(),
             name: String::new(),
             save_value: String::new(),
@@ -579,7 +624,7 @@ impl WizardWindow {
             self.value.clear();
         }
         let inner = self.inner.clone();
-        let ty = self.ty;
+        let kind = self.kind;
         let (tx, rx) = mpsc::channel();
         let handle = std::thread::spawn(move || {
             let mut g = lock(&inner);
@@ -587,8 +632,8 @@ impl WizardWindow {
                 undo_test_write(&mut g);
             }
             // The type can only change before the first scan.
-            if g.wizard.step == Step::AskValue && g.wizard.value_type() != ty {
-                g.wizard = Wizard::new(ty);
+            if g.wizard.step == Step::AskValue && g.wizard.kind() != kind {
+                g.wizard = Wizard::new(kind);
             }
             let Inner { wizard, backend } = &mut *g;
             wizard.handle(input, backend);
@@ -690,7 +735,7 @@ impl WizardWindow {
                 events.push(WizardEvent::Save(TableEntry {
                     description,
                     address: expr.clone(),
-                    ty: self.view.ty,
+                    ty: self.view.ty.unwrap_or_default(),
                     value: self.save_value.trim().to_string(),
                     frozen: self.freeze,
                 }));
@@ -757,7 +802,7 @@ impl WizardWindow {
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 go = true;
             }
-            ui.label(egui::RichText::new(self.view.ty.friendly_label()).weak());
+            ui.label(egui::RichText::new(self.view.type_text()).weak());
             if ui
                 .add_enabled(!self.value.trim().is_empty(), egui::Button::new(button))
                 .clicked()
@@ -845,20 +890,23 @@ impl WizardWindow {
                 ui.horizontal(|ui| {
                     ui.label("Kind of number:");
                     egui::ComboBox::from_id_salt("wizard_type")
-                        .selected_text(kind_label(self.ty))
+                        .selected_text(kind_label(self.kind))
                         .show_ui(ui, |ui| {
-                            for t in GUIDED_KINDS {
-                                ui.selectable_value(&mut self.ty, t, kind_label(t));
+                            for k in GUIDED_KINDS {
+                                ui.selectable_value(&mut self.kind, k, kind_label(k));
                             }
                         });
                 });
                 // The type shown next to the field is the one being picked.
-                self.view.ty = self.ty;
+                self.view.kind = self.kind;
+                self.view.ty = match self.kind {
+                    Kind::One(t) => Some(t),
+                    Kind::Any => None,
+                };
                 *input = self.value_row(ui, "Search");
                 ui.label(
                     egui::RichText::new(
-                        "Most counters are 4 Bytes; if the value is not found, try 2 Bytes \
-                         or Float.",
+                        "Not sure? Keep Any. If the value is not found, try 2 Bytes or Byte.",
                     )
                     .small()
                     .weak(),
@@ -1047,7 +1095,7 @@ impl WizardWindow {
                         .color(ui.visuals().warn_fg_color),
                     );
                 }
-                let ty = self.view.ty;
+                let ty = self.view.ty.unwrap_or_default();
                 egui::Grid::new("wizard_save")
                     .num_columns(2)
                     .spacing([8.0, 4.0])
@@ -1108,19 +1156,35 @@ impl WizardWindow {
     }
 }
 
-/// The kinds of number the guided steps offer, most common first. One
-/// type per label: signedness is not something to ask a beginner.
-pub const GUIDED_KINDS: [ScanType; 6] = [
-    ScanType::I32,
-    ScanType::I16,
-    ScanType::U8,
-    ScanType::I64,
-    ScanType::F32,
-    ScanType::F64,
+/// The kinds of number the guided steps offer: "Any" first, for anyone who
+/// does not know, then the most common types. One type per label:
+/// signedness is not something to ask a beginner.
+pub const GUIDED_KINDS: [Kind; 7] = [
+    Kind::Any,
+    Kind::One(ScanType::I32),
+    Kind::One(ScanType::I16),
+    Kind::One(ScanType::U8),
+    Kind::One(ScanType::I64),
+    Kind::One(ScanType::F32),
+    Kind::One(ScanType::F64),
 ];
 
-fn kind_label(t: ScanType) -> String {
-    t.friendly_label()
+fn kind_label(k: Kind) -> String {
+    match k {
+        Kind::Any => "Any (not sure)".into(),
+        Kind::One(t) => t.friendly_label(),
+    }
+}
+
+impl View {
+    /// The type next to a value field: the value's own once known, else
+    /// the kind being searched for.
+    fn type_text(&self) -> String {
+        match (self.ty, self.kind) {
+            (Some(t), _) => t.friendly_label(),
+            (None, k) => kind_label(k),
+        }
+    }
 }
 
 /// Where the guided steps are on the step bar: 2 while finding the value, 3
@@ -1141,7 +1205,15 @@ mod tests {
         let labels: Vec<String> = GUIDED_KINDS.iter().map(|&t| kind_label(t)).collect();
         assert_eq!(
             labels,
-            ["4 Bytes", "2 Bytes", "Byte", "8 Bytes", "Float", "Double"]
+            [
+                "Any (not sure)",
+                "4 Bytes",
+                "2 Bytes",
+                "Byte",
+                "8 Bytes",
+                "Float",
+                "Double"
+            ]
         );
         for l in &labels {
             for rust in [
@@ -1272,7 +1344,9 @@ mod tests {
 
         let mut b = backend();
         assert_eq!(b.process_name().as_deref(), Some("self"));
-        let n = b.first_scan(ScanType::I32, &read(&v).to_string()).unwrap();
+        let n = b
+            .first_scan(&[ScanType::I32], &read(&v).to_string())
+            .unwrap();
         assert!(n >= 1);
         assert!(b.candidates().contains(&addr), "{addr:#x} not found");
 
@@ -1295,6 +1369,53 @@ mod tests {
     }
 
     #[test]
+    fn preferred_type_follows_the_scan_order() {
+        use cheatu_core::scan::ANY_TYPES;
+        let found = [ScanType::U64, ScanType::I64, ScanType::U32, ScanType::I32];
+        assert_eq!(
+            preferred_type(found.into_iter(), &ANY_TYPES),
+            Some(ScanType::I32)
+        );
+        assert_eq!(
+            preferred_type([ScanType::F64].into_iter(), &ANY_TYPES),
+            Some(ScanType::F64)
+        );
+        assert_eq!(preferred_type(std::iter::empty(), &ANY_TYPES), None);
+    }
+
+    #[test]
+    fn unique_addrs_keeps_first_seen_order() {
+        assert_eq!(unique_addrs([3, 1, 3, 2, 1].into_iter()), vec![3, 1, 2]);
+    }
+
+    #[test]
+    fn real_backend_any_lists_each_address_once_as_its_likeliest_type() {
+        use crate::wizard::WizardBackend;
+        use cheatu_core::scan::ANY_TYPES;
+        // A 4-byte value followed by zeros also reads as an 8-byte one.
+        let mut v = Box::new([0i32; 2]);
+        v[0] = std::hint::black_box(0x2B6E_0000) + std::hint::black_box(0x3C1A);
+        let addr = v.as_ptr() as u64;
+        let read = |b: &[i32; 2]| unsafe { std::ptr::read_volatile(&b[0]) };
+
+        let mut b = backend();
+        b.first_scan(&ANY_TYPES, &read(&v).to_string()).unwrap();
+        let cands = b.candidates();
+        assert_eq!(cands.iter().filter(|&&a| a == addr).count(), 1);
+        assert_eq!(b.type_at(addr), ScanType::I32);
+        let before = read(&v);
+        b.poke(addr).unwrap();
+        assert_eq!(read(&v), before + 1, "poke writes value + 1 as 4 bytes");
+        assert_eq!(
+            unsafe { std::ptr::read_volatile(&v[1]) },
+            0,
+            "poke left the next bytes alone"
+        );
+        b.restore(addr).unwrap();
+        drop(v);
+    }
+
+    #[test]
     fn closing_mid_test_write_puts_the_value_back() {
         use crate::wizard::WizardBackend;
         let mut v = Box::new(0i32);
@@ -1303,7 +1424,7 @@ mod tests {
         let addr = &*v as *const i32 as u64;
         let read = |b: &i32| unsafe { std::ptr::read_volatile(b) };
         let inner = Arc::new(Mutex::new(Inner {
-            wizard: Wizard::new(ScanType::I32),
+            wizard: Wizard::new(Kind::One(ScanType::I32)),
             backend: backend(),
         }));
         // The worker is still writing test values when the window closes.

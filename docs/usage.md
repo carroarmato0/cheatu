@@ -380,8 +380,11 @@ stop. From the second step on, **Start over** takes you back to the
 beginning (it is unavailable while a step is working).
 
 1. **Find the value.** Under *What value do you want to change?* pick the
-   **Kind of number** (4 Bytes for most counters), enter the value the game
-   shows now and click **Search**. Then change it in the game and enter the
+   **Kind of number**, enter the value the game shows now and click
+   **Search**. **Any (not sure)**, the default, tries whole and decimal
+   numbers of 4 and 8 bytes at once, and the address you settle on keeps the
+   type it was found as. If the value is not found, pick **2 Bytes** or
+   **Byte**, which Any leaves out. Then change it in the game and enter the
    new value with **Narrow down**, until at most 10 addresses are left. For a
    value without a number on screen (a health bar), use **Increased** /
    **Decreased** / **Unchanged** instead. The links **Search for an unknown

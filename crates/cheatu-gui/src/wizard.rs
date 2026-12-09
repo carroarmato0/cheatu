@@ -7,7 +7,7 @@
 use std::io;
 
 use cheatu_core::pointer_scan::PointerChain;
-use cheatu_core::scan::NextScan;
+use cheatu_core::scan::{NextScan, ANY_TYPES};
 use cheatu_core::{AddrExpr, Expr, ProbeOutcome, ScanType};
 
 /// Narrowing stops when at most this many candidates remain.
@@ -15,14 +15,36 @@ pub const MAX_CANDIDATES: usize = 10;
 /// After a restart, chain filtering stops when at most this many chains remain.
 pub const MAX_CHAINS: usize = 3;
 
+/// The kind of number the user asked for: one type, or "Any" when they
+/// cannot tell (the scan then tries every type in [`ANY_TYPES`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Any,
+    One(ScanType),
+}
+
+impl Kind {
+    /// The types a first scan tries.
+    pub fn types(self) -> Vec<ScanType> {
+        match self {
+            Kind::Any => ANY_TYPES.to_vec(),
+            Kind::One(t) => vec![t],
+        }
+    }
+}
+
 /// What the wizard needs from the scanner, the target and the process list.
 pub trait WizardBackend {
-    /// First scan for `value` as `ty`; returns the candidate count.
-    fn first_scan(&mut self, ty: ScanType, value: &str) -> io::Result<usize>;
+    /// First scan for `value` as any of `types`; returns the number of
+    /// candidate addresses.
+    fn first_scan(&mut self, types: &[ScanType], value: &str) -> io::Result<usize>;
     /// Next scan; `value` is `Some` for value comparisons.
     fn next_scan(&mut self, cmp: NextScan, value: Option<&str>) -> io::Result<usize>;
-    /// The current candidate addresses.
+    /// The current candidate addresses, each once.
     fn candidates(&self) -> Vec<u64>;
+    /// The type `addr` was found as (the likeliest one when an "Any" scan
+    /// found it as several).
+    fn type_at(&self, addr: u64) -> ScanType;
     /// Write a sentinel and see whether the target overwrites it.
     fn probe(&mut self, addr: u64) -> io::Result<ProbeOutcome>;
     /// Write the current value + 1 at `addr` and leave it there.
@@ -111,7 +133,10 @@ pub struct Wizard {
     pub step: Step,
     /// Set when the last input was invalid; cleared by a valid one.
     pub error: Option<String>,
-    ty: ScanType,
+    kind: Kind,
+    /// The type of the chosen value; fixed once an address is chosen, so an
+    /// "Any" search goes on with that type after a restart.
+    ty: Option<ScanType>,
     process: Option<String>,
     chosen: Option<u64>,
     plain_offer: bool,
@@ -119,11 +144,15 @@ pub struct Wizard {
 }
 
 impl Wizard {
-    pub fn new(ty: ScanType) -> Self {
+    pub fn new(kind: Kind) -> Self {
         Wizard {
             step: Step::AskValue,
             error: None,
-            ty,
+            kind,
+            ty: match kind {
+                Kind::One(t) => Some(t),
+                Kind::Any => None,
+            },
             process: None,
             chosen: None,
             plain_offer: false,
@@ -131,8 +160,23 @@ impl Wizard {
         }
     }
 
-    pub fn value_type(&self) -> ScanType {
+    /// The kind of number picked on the first step.
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// The type of the value, once known (always for a single-type search;
+    /// for "Any", once an address is chosen).
+    pub fn value_type(&self) -> Option<ScanType> {
         self.ty
+    }
+
+    /// The types the next first scan tries.
+    fn scan_types(&self) -> Vec<ScanType> {
+        match self.ty {
+            Some(t) => vec![t],
+            None => self.kind.types(),
+        }
     }
 
     /// The address chosen so far (the latest one after a restart).
@@ -153,7 +197,7 @@ impl Wizard {
 
     pub fn handle(&mut self, input: Input, backend: &mut dyn WizardBackend) {
         if matches!(input, Input::StartOver) {
-            *self = Wizard::new(self.ty);
+            *self = Wizard::new(self.kind);
             return;
         }
         let step = self.step.clone();
@@ -165,7 +209,7 @@ impl Wizard {
                 if self.process.is_none() {
                     self.process = backend.process_name();
                 }
-                let r = backend.first_scan(self.ty, &v);
+                let r = backend.first_scan(&self.scan_types(), &v);
                 self.after_scan(r, backend, "The value was not found in the game's memory.");
             }
             (Step::Narrowing { .. }, Input::Value(v)) => {
@@ -187,7 +231,7 @@ impl Wizard {
                 // The first value after a restart starts a new scan; later
                 // ones narrow it.
                 let r = if matches!(self.step, Step::Refind { count: 0 }) {
-                    backend.first_scan(self.ty, &v)
+                    backend.first_scan(&self.scan_types(), &v)
                 } else {
                     backend.next_scan(NextScan::Eq, Some(&v))
                 };
@@ -239,7 +283,7 @@ impl Wizard {
 
     /// Validate a value for the type; sets or clears `error`.
     fn valid(&mut self, v: &str) -> bool {
-        if self.ty.parse(v).is_some() {
+        if self.scan_types().iter().any(|t| t.parse(v).is_some()) {
             self.error = None;
             true
         } else {
@@ -343,6 +387,7 @@ impl Wizard {
     /// needs a pointer chain to last.
     fn choose(&mut self, addr: u64, backend: &mut dyn WizardBackend) {
         self.chosen = Some(addr);
+        self.ty = Some(backend.type_at(addr));
         self.step = match backend.module_offset(addr) {
             Some(expr) => Step::Save { expr },
             None => Step::MakeLasting,
@@ -448,6 +493,10 @@ mod tests {
         reattach_err: bool,
         name: Option<String>,
         log: Vec<String>,
+        /// The types of each first scan.
+        scanned: Vec<Vec<ScanType>>,
+        /// `type_at` answers; I32 otherwise.
+        types: HashMap<u64, ScanType>,
     }
 
     fn io_err() -> io::Error {
@@ -455,7 +504,8 @@ mod tests {
     }
 
     impl WizardBackend for Fake {
-        fn first_scan(&mut self, _: ScanType, v: &str) -> io::Result<usize> {
+        fn first_scan(&mut self, types: &[ScanType], v: &str) -> io::Result<usize> {
+            self.scanned.push(types.to_vec());
             self.log.push(format!("first {v}"));
             self.first.pop_front().unwrap_or(Ok(0))
         }
@@ -465,6 +515,9 @@ mod tests {
         }
         fn candidates(&self) -> Vec<u64> {
             self.cands.clone()
+        }
+        fn type_at(&self, a: u64) -> ScanType {
+            self.types.get(&a).copied().unwrap_or(ScanType::I32)
         }
         fn probe(&mut self, a: u64) -> io::Result<ProbeOutcome> {
             self.log.push(format!("probe {a:x}"));
@@ -537,7 +590,7 @@ mod tests {
         b.next.push_back(Ok(1));
         b.cands = vec![0x1000];
         b.module = Some(module_expr());
-        let mut w = Wizard::new(ScanType::I32);
+        let mut w = Wizard::new(Kind::One(ScanType::I32));
         val(&mut w, &mut b, "100");
         assert_eq!(w.step, Step::Narrowing { count: 50 });
         val(&mut w, &mut b, "101");
@@ -556,7 +609,7 @@ mod tests {
         b.first.push_back(Ok(50));
         b.next.push_back(Ok(30));
         b.next.push_back(Ok(0));
-        let mut w = Wizard::new(ScanType::I32);
+        let mut w = Wizard::new(Kind::One(ScanType::I32));
         val(&mut w, &mut b, "1");
         w.handle(Input::Changed(NextScan::Increased), &mut b);
         assert_eq!(w.step, Step::Narrowing { count: 30 });
@@ -568,7 +621,7 @@ mod tests {
     fn to_verify(b: &mut Fake) -> Wizard {
         b.first.push_back(Ok(3));
         b.cands = vec![0x10, 0x20, 0x30];
-        let mut w = Wizard::new(ScanType::I32);
+        let mut w = Wizard::new(Kind::One(ScanType::I32));
         val(&mut w, b, "5");
         w
     }
@@ -670,7 +723,7 @@ mod tests {
         b.first.push_back(Ok(1));
         b.cands = vec![0x5000];
         b.ptr = 40;
-        let mut w = Wizard::new(ScanType::I32);
+        let mut w = Wizard::new(Kind::One(ScanType::I32));
         val(&mut w, b, "7");
         assert_eq!(w.step, Step::MakeLasting);
         w.handle(Input::Confirm(true), b);
@@ -773,7 +826,7 @@ mod tests {
     fn value_never_found() {
         let mut b = base();
         b.first.push_back(Ok(0));
-        let mut w = Wizard::new(ScanType::I32);
+        let mut w = Wizard::new(Kind::One(ScanType::I32));
         val(&mut w, &mut b, "1");
         assert_eq!(
             w.step,
@@ -813,7 +866,7 @@ mod tests {
         b.first.push_back(Ok(1));
         b.cands = vec![0x5000];
         b.ptr = 0;
-        let mut w = Wizard::new(ScanType::I32);
+        let mut w = Wizard::new(Kind::One(ScanType::I32));
         val(&mut w, &mut b, "7");
         w.handle(Input::Confirm(true), &mut b);
         assert!(matches!(w.step, Step::Failed(_)));
@@ -832,7 +885,7 @@ mod tests {
         let mut b = base();
         b.first.push_back(Ok(1));
         b.cands = vec![0x5000];
-        let mut w = Wizard::new(ScanType::I32);
+        let mut w = Wizard::new(Kind::One(ScanType::I32));
         val(&mut w, &mut b, "7");
         w.handle(Input::Confirm(false), &mut b);
         assert!(matches!(w.step, Step::Save { .. }));
@@ -867,7 +920,7 @@ mod tests {
     #[test]
     fn invalid_value_stays_on_step() {
         let mut b = base();
-        let mut w = Wizard::new(ScanType::I16);
+        let mut w = Wizard::new(Kind::One(ScanType::I16));
         val(&mut w, &mut b, "abc");
         assert_eq!(w.step, Step::AskValue);
         assert!(w.error.is_some());
@@ -879,6 +932,57 @@ mod tests {
         val(&mut w, &mut b, "100");
         assert!(w.error.is_none());
         assert_eq!(w.step, Step::Narrowing { count: 50 });
+    }
+
+    #[test]
+    fn any_scans_every_any_type_and_takes_decimals() {
+        let mut b = base();
+        b.first.push_back(Ok(50));
+        let mut w = Wizard::new(Kind::Any);
+        assert_eq!(w.value_type(), None);
+        val(&mut w, &mut b, "abc");
+        assert!(w.error.is_some());
+        val(&mut w, &mut b, "3.5");
+        assert!(w.error.is_none());
+        assert_eq!(b.scanned, vec![ANY_TYPES.to_vec()]);
+        assert_eq!(w.step, Step::Narrowing { count: 50 });
+    }
+
+    #[test]
+    fn one_type_rejects_what_any_takes() {
+        let mut b = base();
+        let mut w = Wizard::new(Kind::One(ScanType::I32));
+        val(&mut w, &mut b, "3.5");
+        assert_eq!(w.step, Step::AskValue);
+        assert!(w.error.is_some());
+        assert!(b.scanned.is_empty());
+    }
+
+    #[test]
+    fn any_takes_the_chosen_address_type_and_keeps_it_after_a_restart() {
+        let mut b = base();
+        b.first.push_back(Ok(1));
+        b.cands = vec![0x5000];
+        b.types.insert(0x5000, ScanType::F32);
+        b.ptr = 40;
+        let mut w = Wizard::new(Kind::Any);
+        val(&mut w, &mut b, "7");
+        assert_eq!(w.step, Step::MakeLasting);
+        assert_eq!(w.value_type(), Some(ScanType::F32));
+        w.handle(Input::Confirm(true), &mut b);
+        b.running.push_back(Some(99));
+        w.handle(Input::Restarted, &mut b);
+        b.first.push_back(Ok(40));
+        val(&mut w, &mut b, "8");
+        assert_eq!(
+            b.scanned,
+            vec![ANY_TYPES.to_vec(), vec![ScanType::F32]],
+            "after a restart only the chosen type is searched"
+        );
+        // Starting over forgets the type, but keeps "Any".
+        w.handle(Input::StartOver, &mut b);
+        assert_eq!(w.kind(), Kind::Any);
+        assert_eq!(w.value_type(), None);
     }
 
     #[test]
