@@ -6,6 +6,7 @@
 // Don't spawn a console window on the odd chance this is cross-built for Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_bundle;
 mod cheat_table;
 mod feedback;
 mod file_dialog;
@@ -3549,6 +3550,11 @@ impl eframe::App for CheatuApp {
 
         // ---- Settings ---------------------------------------------------
         let mut theme = self.theme;
+        let bundle = app_bundle::running_bundle();
+        let cli_state = bundle
+            .as_deref()
+            .map(|b| app_bundle::cli_link_state(Path::new(app_bundle::CLI_LINK), b));
+        let mut cli_action: Option<bool> = None; // Some(true) = install
         egui::Window::new("Settings")
             .open(&mut self.show_settings)
             .collapsible(false)
@@ -3562,7 +3568,45 @@ impl eframe::App for CheatuApp {
                     ui.selectable_value(&mut theme, ThemePref::Dark, "Dark");
                     ui.selectable_value(&mut theme, ThemePref::Light, "Light");
                 });
+                if let Some(state) = &cli_state {
+                    ui.horizontal(|ui| {
+                        ui.label("Command-line tool:");
+                        match state {
+                            app_bundle::CliLink::Missing => {
+                                if ui.button("Install…").clicked() {
+                                    cli_action = Some(true);
+                                }
+                            }
+                            app_bundle::CliLink::Ours => {
+                                ui.label(format!("installed at {}", app_bundle::CLI_LINK));
+                                if ui.button("Remove…").clicked() {
+                                    cli_action = Some(false);
+                                }
+                            }
+                            app_bundle::CliLink::Foreign => {
+                                ui.label(format!(
+                                    "{} belongs to another install",
+                                    app_bundle::CLI_LINK
+                                ));
+                            }
+                        }
+                    });
+                }
             });
+        if let (Some(install), Some(b)) = (cli_action, &bundle) {
+            // The admin prompt blocks; it is modal anyway.
+            self.status = if install {
+                match app_bundle::install_cli(b) {
+                    Ok(()) => "Installed the cheatu command.".to_string(),
+                    Err(e) => format!("Not installed: {e}."),
+                }
+            } else {
+                match app_bundle::remove_cli(b) {
+                    Ok(()) => "Removed the cheatu command.".to_string(),
+                    Err(e) => format!("Not removed: {e}."),
+                }
+            };
+        }
         if theme != self.theme {
             self.theme = theme;
             if let Some(st) = &self.system_theme {
