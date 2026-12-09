@@ -75,7 +75,19 @@ if [ "${DMG:-0}" = 1 ]; then
 	STAGE="$(mktemp -d)"
 	ditto "$APP" "$STAGE/cheatu.app"
 	ln -s /Applications "$STAGE/Applications"
-	hdiutil create -volname cheatu -srcfolder "$STAGE" -format UDZO -ov "$DMGFILE"
+	# CI runners sometimes fail with "Resource busy"; try a few times.
+	for attempt in 1 2 3; do
+		if hdiutil create -volname cheatu -srcfolder "$STAGE" -format UDZO -ov "$DMGFILE"; then
+			break
+		fi
+		if [ "$attempt" -eq 3 ]; then
+			echo "hdiutil create failed $attempt times" >&2
+			rm -rf "$STAGE"
+			exit 1
+		fi
+		echo "hdiutil create failed (attempt $attempt); retrying" >&2
+		sleep 5
+	done
 	rm -rf "$STAGE"
 	(cd dist && shasum -a 256 "$(basename "$DMGFILE")") >"$DMGFILE.sha256"
 	echo "Packed $DMGFILE"

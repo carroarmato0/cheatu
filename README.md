@@ -86,9 +86,9 @@ open it and drag **cheatu.app** to Applications. It is not notarized, so
 macOS blocks the first launch: right-click the app and choose **Open**, or run
 `xattr -dr com.apple.quarantine /Applications/cheatu.app`. The `cheatu` CLI
 is inside the app; **⚙ Settings → Command-line tool → Install…** links it
-into `/usr/local/bin`. Once a day cheatu checks GitHub for a newer release
-and offers a one-click update (turn it off in **⚙ Settings → Check for
-updates**). See the **[macOS guide](docs/macos.md)** for privileges and the
+into `/usr/local/bin`. At start, if a day has passed since the last check,
+cheatu checks GitHub for a newer release and offers a one-click update (turn
+it off, which also hides the notice, in **⚙ Settings → Check for updates**). See the **[macOS guide](docs/macos.md)** for privileges and the
 hardened-runtime caveat.
 
 ## 🚀 Quick start

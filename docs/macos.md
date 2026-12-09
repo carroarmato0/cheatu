@@ -35,8 +35,10 @@ the app, so updates need no reinstall.
 
 ## Updates
 
-Once a day, when the GUI starts, cheatu asks GitHub for the latest release
-(`api.github.com/repos/carroarmato0/cheatu/releases/latest`). The only thing
+When the GUI starts, if a day has passed since the last check, cheatu asks
+GitHub for the latest release
+(`api.github.com/repos/carroarmato0/cheatu/releases/latest`). It also checks
+right after you turn the setting back on, if a check is due. The only thing
 sent is the request itself with a `cheatu/<version>` User-Agent; there is no
 identifier or telemetry. The request times out after 10 seconds, and
 failures are silent. If a newer version exists, a bar appears at the top:
@@ -58,11 +60,12 @@ download page instead.
 The checksum catches a corrupt or tampered download in transit. It does not
 prove who built the release: the app is not signed with a paid developer
 identity, and the checksum comes from the same release. An update installed
-this way opens without the Gatekeeper prompt, since cheatu downloaded it
+this way normally opens without the Gatekeeper prompt, since cheatu downloaded it
 itself.
 
 To turn the check off, untick **⚙ Settings → Check for updates**
-(`check_updates` in `config.json`).
+(`check_updates` in `config.json`). That also hides the bar, unless an update
+is already downloading or installed.
 
 ## Building
 
