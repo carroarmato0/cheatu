@@ -6,11 +6,38 @@ use std::path::{Path, PathBuf};
 
 use crate::theme::ThemePref;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+/// The newest release the update check has seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownRelease {
+    /// Without the leading `v`.
+    pub version: String,
+    pub page_url: String,
+    pub zip_url: Option<String>,
+    pub sha_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub theme: ThemePref,
     /// Show the full scanner and every tool instead of the guided steps.
     pub advanced: bool,
+    /// Look for a newer release once a day.
+    pub check_updates: bool,
+    /// Unix seconds of the last update check.
+    pub last_update_check: Option<u64>,
+    pub latest_known: Option<KnownRelease>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            theme: ThemePref::default(),
+            advanced: false,
+            check_updates: true,
+            last_update_check: None,
+            latest_known: None,
+        }
+    }
 }
 
 /// Path of `config.json`, the platform's convention for user config.
@@ -58,6 +85,22 @@ pub fn load_from(path: &Path) -> Settings {
     Settings {
         theme: ThemePref::from_name(v.get("theme").and_then(serde_json::Value::as_str)),
         advanced: flag("advanced"),
+        check_updates: v
+            .get("check_updates")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
+        last_update_check: v
+            .get("last_update_check")
+            .and_then(serde_json::Value::as_u64),
+        latest_known: v.get("latest_known").and_then(|k| {
+            let text = |key: &str| k.get(key).and_then(serde_json::Value::as_str);
+            Some(KnownRelease {
+                version: text("version")?.to_string(),
+                page_url: text("page_url")?.to_string(),
+                zip_url: text("zip_url").map(str::to_string),
+                sha_url: text("sha_url").map(str::to_string),
+            })
+        }),
     }
 }
 
@@ -72,6 +115,14 @@ pub fn save_to(path: &Path, home: &Path, s: &Settings) -> io::Result<()> {
     let json = serde_json::json!({
         "theme": s.theme.name(),
         "advanced": s.advanced,
+        "check_updates": s.check_updates,
+        "last_update_check": s.last_update_check,
+        "latest_known": s.latest_known.as_ref().map(|k| serde_json::json!({
+            "version": k.version,
+            "page_url": k.page_url,
+            "zip_url": k.zip_url,
+            "sha_url": k.sha_url,
+        })),
     });
     std::fs::write(path, json.to_string())?;
     give_config_to_home_owner(path, home)
@@ -128,6 +179,42 @@ mod tests {
     }
 
     #[test]
+    fn old_config_gets_update_defaults() {
+        let (home, path) = with_file("olddefaults", r#"{"theme":"dark","advanced":true}"#);
+        let s = load_from(&path);
+        assert!(s.check_updates);
+        assert_eq!(s.last_update_check, None);
+        assert_eq!(s.latest_known, None);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn update_settings_round_trip() {
+        let (home, path) = scratch("updround");
+        let s = Settings {
+            check_updates: false,
+            last_update_check: Some(1_765_000_000),
+            latest_known: Some(KnownRelease {
+                version: "1.2.3".into(),
+                page_url: "https://example.org/r".into(),
+                zip_url: Some("https://example.org/a.zip".into()),
+                sha_url: None,
+            }),
+            ..Settings::default()
+        };
+        save_to(&path, &home, &s).unwrap();
+        assert_eq!(load_from(&path), s);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn corrupt_latest_known_is_dropped() {
+        let (home, path) = with_file("corruptlatest", r#"{"latest_known":{"version":7}}"#);
+        assert_eq!(load_from(&path), Settings::default());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn missing_config_gives_defaults() {
         let (home, path) = scratch("missing");
         assert_eq!(load_from(&path), Settings::default());
@@ -140,6 +227,7 @@ mod tests {
         let s = Settings {
             theme: ThemePref::Light,
             advanced: true,
+            ..Settings::default()
         };
         save_to(&path, &home, &s).unwrap();
         assert_eq!(load_from(&path), s);

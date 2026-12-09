@@ -170,6 +170,9 @@ fn main() -> eframe::Result<()> {
                 theme,
                 system_theme: Some(system_theme),
                 advanced: settings.advanced,
+                check_updates: settings.check_updates,
+                last_update_check: settings.last_update_check,
+                latest_known: settings.latest_known,
                 // Set when we were relaunched elevated for a specific target;
                 // attached on the first frame so the user lands back on scanning.
                 pending_attach: privilege::attach_target(),
@@ -1426,6 +1429,12 @@ struct CheatuApp {
     show_settings: bool,
     /// Show the full scanner and every tool instead of the guided steps.
     advanced: bool,
+    /// Look for a newer release once a day.
+    check_updates: bool,
+    /// Unix seconds of the last update check; carried so saving keeps it.
+    last_update_check: Option<u64>,
+    /// The newest release seen; carried so saving keeps it.
+    latest_known: Option<settings::KnownRelease>,
 }
 
 impl CheatuApp {
@@ -2566,6 +2575,9 @@ impl CheatuApp {
         settings::Settings {
             theme: self.theme,
             advanced: self.advanced,
+            check_updates: self.check_updates,
+            last_update_check: self.last_update_check,
+            latest_known: self.latest_known.clone(),
         }
     }
 
@@ -3550,6 +3562,7 @@ impl eframe::App for CheatuApp {
 
         // ---- Settings ---------------------------------------------------
         let mut theme = self.theme;
+        let mut check_updates = self.check_updates;
         let bundle = if self.show_settings {
             app_bundle::running_bundle()
         } else {
@@ -3572,6 +3585,7 @@ impl eframe::App for CheatuApp {
                     ui.selectable_value(&mut theme, ThemePref::Dark, "Dark");
                     ui.selectable_value(&mut theme, ThemePref::Light, "Light");
                 });
+                ui.checkbox(&mut check_updates, "Check for updates");
                 if let Some(state) = &cli_state {
                     ui.horizontal(|ui| {
                         ui.label("Command-line tool:");
@@ -3616,6 +3630,13 @@ impl eframe::App for CheatuApp {
             if let Some(st) = &self.system_theme {
                 st.set_following(theme == ThemePref::System);
             }
+            if let Err(e) = settings::save(&self.settings()) {
+                self.status = format!("Could not save the settings: {e}.");
+            }
+        }
+
+        if check_updates != self.check_updates {
+            self.check_updates = check_updates;
             if let Err(e) = settings::save(&self.settings()) {
                 self.status = format!("Could not save the settings: {e}.");
             }
