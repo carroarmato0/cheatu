@@ -221,6 +221,12 @@ pub(crate) fn elevation_available() -> bool {
     which("pkexec").is_some()
 }
 
+/// Running a shell command behind an admin prompt is only implemented on
+/// macOS.
+pub(crate) fn run_as_admin(_shell_cmd: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Re-exec `exe` with `args` through `pkexec`, forwarding the display
 /// environment so a GUI can still reach the user's session. Replaces the
 /// current process on success; only returns on failure.

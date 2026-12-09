@@ -3,7 +3,7 @@
 //!
 //! * `MemHandle` — open / `read_at` / `write_at` on a target's address space
 //! * `accessible`, `process_alive`, `read_maps`, `raw_processes`, `environ`, `available_memory`
-//! * `ELEVATION_TOOL`, `elevation_available`, `relaunch_elevated`
+//! * `ELEVATION_TOOL`, `elevation_available`, `relaunch_elevated`, `run_as_admin`
 
 #[cfg(target_os = "linux")]
 mod linux;

@@ -69,6 +69,18 @@ pub fn relaunch_elevated(extra_args: &[String]) -> io::Error {
     sys::relaunch_elevated(&exe, &args)
 }
 
+/// Run a shell command as root through the native admin prompt and wait for
+/// it (macOS). Returns `PermissionDenied` if the prompt is cancelled or the
+/// command fails; `Unsupported` where no such prompt exists (Linux).
+pub fn run_as_admin(shell_cmd: &str) -> io::Result<()> {
+    sys::run_as_admin(shell_cmd)
+}
+
+/// Single-quote `s` for `sh`.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
 /// Whether this invocation is the post-elevation relaunch (guard flag present).
 pub fn is_relaunch() -> bool {
     std::env::args().any(|a| a == ELEVATED_FLAG)
@@ -84,4 +96,19 @@ pub fn attach_target() -> Option<i32> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sh_quote_wraps_and_escapes_single_quotes() {
+        assert_eq!(sh_quote("plain"), "'plain'");
+        assert_eq!(sh_quote("it's"), r"'it'\''s'");
+        assert_eq!(
+            sh_quote(r#"/Users/x/My "Game"/a b"#),
+            r#"'/Users/x/My "Game"/a b'"#
+        );
+    }
 }

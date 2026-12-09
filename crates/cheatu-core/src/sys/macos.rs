@@ -28,6 +28,7 @@ use mach2::vm_types::{mach_vm_address_t, mach_vm_size_t, natural_t};
 
 use super::RawProc;
 use crate::maps::MemoryRegion;
+use crate::privilege::sh_quote;
 
 extern "C" {
     // Declared here: libc's binding is deprecated and mach2 0.4 lacks one.
@@ -546,22 +547,36 @@ pub(crate) fn relaunch_elevated(exe: &Path, args: &[String]) -> io::Error {
     // `do shell script` runs with root's environment; keep HOME so config
     // lookups (e.g. the saved theme) still find the invoking user's files.
     let home = std::env::var("HOME").unwrap_or_default();
-    let script = format!(
-        "do shell script {} with administrator privileges",
-        applescript_quote(&elevated_shell_command(&home, exe, args))
-    );
-    match std::process::Command::new(OSASCRIPT)
-        .arg("-e")
-        .arg(script)
-        .output()
-    {
-        Ok(out) if out.status.success() => std::process::exit(0),
-        Ok(out) => io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        ),
+    match run_as_admin(&elevated_shell_command(&home, exe, args)) {
+        Ok(()) => std::process::exit(0),
         Err(e) => e,
     }
+}
+
+/// Run `shell_cmd` with `sh` as root through the native administrator
+/// prompt and wait for it. A cancelled prompt or a failing command is
+/// `PermissionDenied` carrying osascript's message.
+pub(crate) fn run_as_admin(shell_cmd: &str) -> io::Result<()> {
+    let out = std::process::Command::new(OSASCRIPT)
+        .arg("-e")
+        .arg(admin_script(shell_cmd))
+        .output()?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ))
+    }
+}
+
+/// The AppleScript that runs `shell_cmd` behind the admin prompt.
+fn admin_script(shell_cmd: &str) -> String {
+    format!(
+        "do shell script {} with administrator privileges",
+        applescript_quote(shell_cmd)
+    )
 }
 
 /// The shell command the admin prompt runs: start `exe` detached so
@@ -580,11 +595,6 @@ fn elevated_shell_command(home: &str, exe: &Path, args: &[String]) -> String {
     cmd
 }
 
-/// Single-quote `s` for `sh`.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
 /// Double-quote `s` as an AppleScript string literal.
 fn applescript_quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', r"\\").replace('"', r#"\""#))
@@ -601,12 +611,10 @@ mod tests {
     }
 
     #[test]
-    fn sh_quote_wraps_and_escapes_single_quotes() {
-        assert_eq!(sh_quote("plain"), "'plain'");
-        assert_eq!(sh_quote("it's"), r"'it'\''s'");
+    fn admin_script_quotes_the_command() {
         assert_eq!(
-            sh_quote(r#"/Users/x/My "Game"/a b"#),
-            r#"'/Users/x/My "Game"/a b'"#
+            admin_script(r#"ln -sfn '/A b/c' "/usr/local/bin/cheatu""#),
+            r#"do shell script "ln -sfn '/A b/c' \"/usr/local/bin/cheatu\"" with administrator privileges"#
         );
     }
 
