@@ -48,6 +48,14 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.3.2" date="2026-12-10">
+      <description>
+        <p>The guided steps no longer ask how the game stores a number: the
+           new "Any (not sure)" kind, now the default, searches whole and
+           decimal numbers at once, and the address you settle on keeps the
+           type it was found as.</p>
+      </description>
+    </release>
     <release version="1.3.1" date="2026-12-09">
       <description>
         <p>cheatu tells you when a new release is out, with a bar at the top

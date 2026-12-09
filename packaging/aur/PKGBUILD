@@ -1,6 +1,6 @@
 # Maintainer: Christophe Vanlancker <carroarmato0@gmail.com>
 pkgname=cheatu
-pkgver=1.3.1
+pkgver=1.3.2
 pkgrel=1
 pkgdesc="Memory scanner and cheat tool for games, inspired by Cheat Engine and scanmem"
 arch=('x86_64')
