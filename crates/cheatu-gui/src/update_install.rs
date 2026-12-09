@@ -74,13 +74,18 @@ pub fn staging_dir(bundle: &Path) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Whether this user may replace `bundle` (its folder is writable).
-pub fn can_update(bundle: &Path) -> bool {
-    let Ok(c) = CString::new(parent_of(bundle).as_os_str().as_bytes()) else {
+fn writable(path: &Path) -> bool {
+    let Ok(c) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
     // SAFETY: `c` is a valid NUL-terminated path for the duration of the call.
     unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+}
+
+/// Whether this user may replace `bundle`: its folder is writable, and so is
+/// the bundle itself (macOS needs that to move a directory to another folder).
+pub fn can_update(bundle: &Path) -> bool {
+    writable(parent_of(bundle)) && writable(bundle)
 }
 
 /// The bundle's `CFBundleShortVersionString`.
@@ -183,8 +188,14 @@ fn download(source: &str, dest: &Path, progress: &Progress, count: bool) -> Resu
         }
         return copy_stream(file, dest, progress, count);
     }
+    if !source.starts_with("https://") {
+        return Err("The download address is not secure (https); nothing was changed.".into());
+    }
+    // No overall timeout (the zip may be large on a slow line), but a stalled
+    // stream must not block cancel forever.
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(30))
         .build();
     let resp = agent
         .get(source)
@@ -234,6 +245,7 @@ fn install_in(
     let unchanged = "nothing was changed.";
     progress.done.store(0, Ordering::Relaxed);
     progress.total.store(0, Ordering::Relaxed);
+    progress.cancel.store(false, Ordering::Relaxed);
 
     let sha_file = staging.join("update.zip.sha256");
     download(sha_url, &sha_file, progress, false)?;
@@ -359,6 +371,7 @@ mod tests {
     fn staging_is_next_to_the_bundle() {
         let dir = temp("staging");
         let bundle = dir.join("cheatu.app");
+        app_with_marker(&bundle, "old");
         let s = staging_dir(&bundle).unwrap();
         assert!(s.is_dir());
         assert_eq!(s.parent(), Some(dir.as_path()));
@@ -416,29 +429,101 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn local_release(zip: &Path, sha: &Path) -> KnownRelease {
+        KnownRelease {
+            version: "9.9.9".into(),
+            page_url: String::new(),
+            zip_url: Some(zip.to_string_lossy().into_owned()),
+            sha_url: Some(sha.to_string_lossy().into_owned()),
+        }
+    }
+
     #[test]
     fn install_cancelled_changes_nothing() {
         let dir = temp("cancel");
         let apps = dir.join("Applications");
         let bundle = apps.join("cheatu.app");
         app_with_marker(&bundle, "old");
+        // The zip is a FIFO, so the test controls when the download sees
+        // cancel: after the first chunk, before the rest arrives.
         let zip = dir.join("x.zip");
-        fs::write(&zip, vec![0u8; 100_000]).unwrap();
+        let c = std::ffi::CString::new(zip.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `c` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let sha = dir.join("x.zip.sha256");
-        fs::write(&sha, format!("{}  x.zip\n", sha256_hex(&zip).unwrap())).unwrap();
-        let release = KnownRelease {
-            version: "9.9.9".into(),
-            page_url: String::new(),
-            zip_url: Some(zip.to_string_lossy().into_owned()),
-            sha_url: Some(sha.to_string_lossy().into_owned()),
-        };
-        let progress = Progress::default();
+        fs::write(&sha, format!("{}  x.zip\n", "a".repeat(64))).unwrap();
+        let progress = std::sync::Arc::new(Progress::default());
+        // A stale cancel from an earlier attempt is cleared by install.
         progress.cancel.store(true, Ordering::Relaxed);
-        let e = install(&release, &bundle, &progress).unwrap_err();
+        let writer = {
+            let (zip, progress) = (zip.clone(), progress.clone());
+            std::thread::spawn(move || {
+                use std::io::Write;
+                let mut f = fs::OpenOptions::new().write(true).open(&zip).unwrap();
+                let _ = f.write_all(&[0u8; 4096]);
+                let _ = f.flush();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while progress.done.load(Ordering::Relaxed) == 0
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::yield_now();
+                }
+                progress.cancel.store(true, Ordering::Relaxed);
+                let _ = f.write_all(&[0u8; 4096]);
+            })
+        };
+        let e = install(&local_release(&zip, &sha), &bundle, &progress).unwrap_err();
+        // If install never opened the FIFO, this read end lets the writer go.
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _unblock = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&zip);
+            writer.join().unwrap();
+        }
         assert!(e.contains("cancelled"), "{e}");
+        assert!(
+            progress.done.load(Ordering::Relaxed) > 0,
+            "download never started"
+        );
         assert_eq!(marker(&bundle), "old");
         assert!(leftovers(&apps).is_empty());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn install_refuses_plain_http() {
+        let dir = temp("http");
+        let apps = dir.join("Applications");
+        let bundle = apps.join("cheatu.app");
+        app_with_marker(&bundle, "old");
+        let sha = dir.join("x.zip.sha256");
+        fs::write(&sha, format!("{}  x.zip\n", "a".repeat(64))).unwrap();
+        let mut release = local_release(&dir.join("x.zip"), &sha);
+        release.zip_url = Some("http://127.0.0.1:9/x.zip".into());
+        let e = install(&release, &bundle, &Progress::default()).unwrap_err();
+        assert!(e.contains("https"), "{e}");
+        assert_eq!(marker(&bundle), "old");
+        assert!(leftovers(&apps).is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cannot_update_a_bundle_we_cannot_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("readonly");
+        let bundle = dir.join("cheatu.app");
+        app_with_marker(&bundle, "old");
+        assert!(can_update(&bundle));
+        fs::set_permissions(&bundle, fs::Permissions::from_mode(0o555)).unwrap();
+        let read_only = can_update(&bundle);
+        fs::set_permissions(&bundle, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        // root may write anything, so the check only means something unprivileged.
+        if !cheatu_core::privilege::is_root() {
+            assert!(!read_only);
+        }
     }
 
     #[cfg(target_os = "macos")]
