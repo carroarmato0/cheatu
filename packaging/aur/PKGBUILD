@@ -15,7 +15,7 @@ depends=('gcc-libs' 'glibc'
 optdepends=('noto-fonts-cjk: CJK text rendering in the GUI')
 makedepends=('cargo')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('b6e577fc0b6746e9686365adf5c38f2bc41c6e67bb3c8de6de8c9a4e760ef5f9')
+sha256sums=('7dbc14abcc2bd520a9af6e20a381394e5429856142ef3431a207ee226fb03eac')
 
 prepare() {
     cd "$pkgname-$pkgver"
