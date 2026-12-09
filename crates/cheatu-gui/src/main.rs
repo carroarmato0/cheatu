@@ -3550,7 +3550,11 @@ impl eframe::App for CheatuApp {
 
         // ---- Settings ---------------------------------------------------
         let mut theme = self.theme;
-        let bundle = app_bundle::running_bundle();
+        let bundle = if self.show_settings {
+            app_bundle::running_bundle()
+        } else {
+            None
+        };
         let cli_state = bundle
             .as_deref()
             .map(|b| app_bundle::cli_link_state(Path::new(app_bundle::CLI_LINK), b));

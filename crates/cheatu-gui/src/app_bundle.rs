@@ -59,14 +59,33 @@ pub fn cli_link_state(link: &Path, bundle: &Path) -> CliLink {
     }
 }
 
+/// The shell command that links `link` to the bundle's CLI. It only links
+/// when the path is absent or already a symlink, so a real file or directory
+/// created meanwhile is never touched.
+fn install_command(bundle: &Path, link: &Path) -> String {
+    let target = sh_quote(&cli_target(bundle).to_string_lossy());
+    let link = sh_quote(&link.to_string_lossy());
+    format!(
+        "mkdir -p /usr/local/bin && {{ [ -L {link} ] || [ ! -e {link} ]; }} && ln -sfn {target} {link}"
+    )
+}
+
+/// Refuse unless `link` is missing or already ours.
+fn check_installable(link: &Path, bundle: &Path) -> io::Result<()> {
+    match cli_link_state(link, bundle) {
+        CliLink::Foreign => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} belongs to another install", link.display()),
+        )),
+        CliLink::Missing | CliLink::Ours => Ok(()),
+    }
+}
+
 /// Link `/usr/local/bin/cheatu` to the bundle's CLI, via the admin prompt.
 pub fn install_cli(bundle: &Path) -> io::Result<()> {
-    let target = cli_target(bundle);
-    run_as_admin(&format!(
-        "mkdir -p /usr/local/bin && ln -sfn {} {}",
-        sh_quote(&target.to_string_lossy()),
-        sh_quote(CLI_LINK)
-    ))
+    let link = Path::new(CLI_LINK);
+    check_installable(link, bundle)?;
+    run_as_admin(&install_command(bundle, link))
 }
 
 /// Remove the link, only when it is ours.
@@ -97,6 +116,29 @@ mod tests {
             bundle_of(Path::new("/x/cheatu.app/Contents/Resources/cheatu-gui")),
             None
         );
+    }
+
+    #[test]
+    fn install_command_is_conditional() {
+        assert_eq!(
+            install_command(Path::new("/Applications/cheatu.app"), Path::new(CLI_LINK)),
+            "mkdir -p /usr/local/bin && { [ -L '/usr/local/bin/cheatu' ] || [ ! -e '/usr/local/bin/cheatu' ]; } && ln -sfn '/Applications/cheatu.app/Contents/MacOS/cheatu' '/usr/local/bin/cheatu'"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_refuses_foreign() {
+        let dir = std::env::temp_dir().join(format!("cheatu-instchk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("link");
+        let bundle = dir.join("cheatu.app");
+        assert!(check_installable(&link, &bundle).is_ok());
+        std::fs::write(&link, b"x").unwrap();
+        let e = check_installable(&link, &bundle).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
