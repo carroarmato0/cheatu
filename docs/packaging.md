@@ -24,7 +24,9 @@ make help         # the full list
 On macOS, install the toolchain with `brew install rustup && rustup default
 stable` and build the same way; see the [macOS guide](macos.md). The packaging
 targets below are Linux-only; the macOS app bundle is `make macos-app`, or
-`make macos-release` for the universal bundle and `.zip` the releases ship.
+`make macos-release` for the universal bundle, `.zip` and `.dmg` the releases
+ship, each with a `.sha256` file (the in-app updater verifies the zip with it).
+`packaging/macos/build-app.sh` takes `UNIVERSAL=1 ZIP=1 DMG=1` for the same.
 
 ## Packaging
 

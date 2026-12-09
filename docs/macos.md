@@ -7,13 +7,14 @@ Mac is untested.
 ## Installing
 
 Each release has a universal app bundle that runs natively on Apple Silicon
-and Intel Macs: `cheatu-<version>-macos-universal.zip` on the
+and Intel Macs: `cheatu-<version>-macos-universal.dmg` on the
 [releases page](https://github.com/carroarmato0/cheatu/releases/latest).
-Unzip it and drag **cheatu.app** to Applications.
+Open it and drag **cheatu.app** to the Applications shortcut in the window.
+(A `.zip` of the same app is attached too.)
 
-The app is ad-hoc signed but not notarized by Apple, so the first launch is
-blocked ("cannot be opened because Apple cannot check it for malicious
-software"). Allow it once, either way:
+The app is ad-hoc signed but not notarized by Apple, so the first launch
+after downloading is blocked ("cannot be opened because Apple cannot check it
+for malicious software"). Allow it once, either way:
 
 - right-click **cheatu.app**, choose **Open**, then **Open** again (on macOS
   15 and later: try to open it, then **System Settings → Privacy & Security
@@ -21,7 +22,47 @@ software"). Allow it once, either way:
 - or remove the download's quarantine flag:
   `xattr -dr com.apple.quarantine /Applications/cheatu.app`.
 
-The download holds the GUI only. For the `cheatu` CLI, build from source.
+### Command-line tool
+
+The app also carries the `cheatu` CLI
+(`cheatu.app/Contents/MacOS/cheatu`). To use it from a terminal, open
+**⚙ Settings → Command-line tool → Install…**. After the administrator
+prompt, `/usr/local/bin/cheatu` links to the app's CLI, so `sudo cheatu`
+works. **Remove…** deletes that link again. cheatu never overwrites a
+`/usr/local/bin/cheatu` that isn't its own link (say, one from another
+install); the row then reads "belongs to another install". The link follows
+the app, so updates need no reinstall.
+
+## Updates
+
+Once a day, when the GUI starts, cheatu asks GitHub for the latest release
+(`api.github.com/repos/carroarmato0/cheatu/releases/latest`). The only thing
+sent is the request itself with a `cheatu/<version>` User-Agent; there is no
+identifier or telemetry. The request times out after 10 seconds, and
+failures are silent. If a newer version exists, a bar appears at the top:
+*cheatu vX is available* with **What's new**, **Update** and **Later**
+(**Later** hides it until the next start).
+
+**Update** downloads the new `.zip` over https, checks it against the
+release's `.sha256` file, unpacks it next to the app and swaps it in. The bar
+then says *Updated to vX* and **Restart now** reopens cheatu. Restart waits
+while a search is running or a cheat is frozen (hover the button for the
+reason), and asks about unsaved cheats. Quitting is blocked while the
+download or swap is running. If cheatu runs elevated, the new app is opened
+as your user, never as root.
+
+The update only works when your account can write to the app and its folder
+(normally `/Applications` for an admin user). Otherwise **Update** opens the
+download page instead.
+
+The checksum catches a corrupt or tampered download in transit. It does not
+prove who built the release: the app is not signed with a paid developer
+identity, and the checksum comes from the same release. An update installed
+this way opens without the Gatekeeper prompt, since cheatu downloaded it
+itself.
+
+To turn the check off, untick **⚙ Settings → Check for updates**
+(`check_updates` in `config.json`).
 
 ## Building
 
@@ -42,7 +83,7 @@ open dist/cheatu.app  # or drag it to /Applications
 ```
 
 `make macos-release` builds the universal bundle the releases ship (Apple
-Silicon and Intel, joined with `lipo`) plus its `.zip`.
+Silicon and Intel, joined with `lipo`) plus its `.zip` and `.dmg`.
 
 The bundle carries the cheatu icon, so the Dock shows it for the elevated
 instance too; a bare `cheatu-gui` running as root gets the generic "exec" icon.

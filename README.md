@@ -67,7 +67,7 @@ packages. Pick whichever suits your system:
 | **AppImage** (any distro) | `chmod +x cheatu-*.AppImage && ./cheatu-*.AppImage` |
 | **Flatpak** | `flatpak install ./cheatu.flatpak` |
 | **Snap** | `sudo snap install --classic ./cheatu_*.snap` |
-| **macOS** (Apple Silicon + Intel) | unzip `cheatu-<ver>-macos-universal.zip`, drag **cheatu.app** to Applications (see below) |
+| **macOS** (Apple Silicon + Intel) | open `cheatu-<ver>-macos-universal.dmg`, drag **cheatu.app** to Applications (see below) |
 
 Every Linux package installs three binaries — `cheatu` (CLI), `cheatu-gui` (GUI), and
 `cheatu-inject` (RPG Maker backend) — plus a desktop entry and icon.
@@ -80,13 +80,16 @@ Every Linux package installs three binaries — `cheatu` (CLI), `cheatu-gui` (GU
 Prefer to build it yourself? See **[Building & packaging](docs/packaging.md)**.
 
 **macOS** (Apple Silicon and Intel): download
-`cheatu-<version>-macos-universal.zip` from the
+`cheatu-<version>-macos-universal.dmg` from the
 [latest release](https://github.com/carroarmato0/cheatu/releases/latest),
-unzip it and drag **cheatu.app** to Applications. It is not notarized, so
+open it and drag **cheatu.app** to Applications. It is not notarized, so
 macOS blocks the first launch: right-click the app and choose **Open**, or run
-`xattr -dr com.apple.quarantine /Applications/cheatu.app`. The download is the
-GUI only; the CLI is built from source. See the **[macOS guide](docs/macos.md)**
-for privileges and the hardened-runtime caveat.
+`xattr -dr com.apple.quarantine /Applications/cheatu.app`. The `cheatu` CLI
+is inside the app; **⚙ Settings → Command-line tool → Install…** links it
+into `/usr/local/bin`. Once a day cheatu checks GitHub for a newer release
+and offers a one-click update (turn it off in **⚙ Settings → Check for
+updates**). See the **[macOS guide](docs/macos.md)** for privileges and the
+hardened-runtime caveat.
 
 ## 🚀 Quick start
 
@@ -132,7 +135,7 @@ reference in the **[usage guide](docs/usage.md)**.
 |-------|---------------|
 | [Usage](docs/usage.md) | Privileges, the CLI REPL, the GUI, finding Proton games, CJK fonts. |
 | [RPG Maker mode](docs/rpg-maker.md) | The JavaScript-injection backend for RPG Maker MV/MZ. |
-| [macOS](docs/macos.md) | Building on macOS, privileges, the hardened runtime / SIP, differences from Linux. |
+| [macOS](docs/macos.md) | Installing on macOS, the command-line tool, updates, privileges, the hardened runtime / SIP, differences from Linux. |
 | [Internals](docs/internals.md) | How the scan engine works, performance, and testing. |
 | [Profiling](docs/profiling.md) | Finding where cheatu spends its time: timelines, sampling, scan benchmarks. |
 | [Testbed](docs/testbed.md) | A small target game for learning and testing cheatu safely. |

@@ -198,6 +198,14 @@ Linux it reads the desktop's `org.freedesktop.appearance color-scheme` (via
 appearance. When neither can be read, it is dark. Settings live in
 `config.json` (`theme`, `advanced`).
 
+**⚙ Settings → Check for updates** (on by default) lets cheatu look for a
+newer release once a day. When there is one, a bar at the top says so, with
+**What's new**, **Update** and **Later**. On macOS, **Update** installs it and
+**Restart now** reopens cheatu (see the [macOS guide](macos.md#updates)). On
+Linux the bar is a notice only: **Update** opens the download page, and your
+package manager owns the files. The Flatpak build never checks and has no
+such setting.
+
 ## Cheat tables
 
 My cheats (the cheat table) can be saved to a file and opened again later, or shared with
