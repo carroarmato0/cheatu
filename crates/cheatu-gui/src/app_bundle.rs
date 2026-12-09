@@ -1,9 +1,6 @@
 //! Where the running app lives, and the `cheatu` command-line link that the
 //! macOS app can install into `/usr/local/bin`.
 
-// Off macOS there is no bundle, so only the tests use most of this.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
-
 use std::io;
 use std::path::{Path, PathBuf};
 

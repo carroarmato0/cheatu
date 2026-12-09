@@ -121,13 +121,206 @@ fn http_get(url: &str) -> Option<String> {
         .ok()
 }
 
-pub fn open_url(ctx: &eframe::egui::Context, url: &str) {
-    ctx.open_url(eframe::egui::OpenUrl::new_tab(url));
+/// Opens `url` in the browser. Never as root: elevated, the browser starts
+/// as the desktop user, and when that isn't possible the returned message
+/// asks the user to open the link. `Some` is a status line to show.
+pub fn open_url(ctx: &eframe::egui::Context, url: &str) -> Option<String> {
+    if !cheatu_core::privilege::is_root() {
+        ctx.open_url(eframe::egui::OpenUrl::new_tab(url));
+        return None;
+    }
+    let manual = || Some(format!("Open {url} in your browser."));
+    let Ok(Some(uid)) = crate::desktop_user_uid() else {
+        return manual();
+    };
+    let name = user_name(uid);
+    let Some(argv) = open_as_user_argv(url, cfg!(target_os = "macos"), uid, name.as_deref(), |k| {
+        std::env::var(k).ok().filter(|v| !v.is_empty())
+    }) else {
+        return manual();
+    };
+    let Some((program, args)) = argv.split_first() else {
+        return manual();
+    };
+    // Not waited on: the child is reaped when cheatu exits.
+    match std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(_) => None,
+        Err(e) => {
+            tracing::debug!("opening {url} as uid {uid} failed: {e}");
+            manual()
+        }
+    }
+}
+
+/// What the Linux browser launch needs from the desktop session.
+const LINUX_SESSION_VARS: [&str; 5] = [
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
+/// The command (program first) that opens `url` as `uid`, from root. macOS:
+/// `open` in that user's login session. Linux: `xdg-open` via `runuser`,
+/// with the session variables from `env`. `None` when it can't be done
+/// reliably: not an http(s) link (it could read as an option), no user name
+/// on Linux, or no display to open on.
+fn open_as_user_argv(
+    url: &str,
+    macos: bool,
+    uid: u32,
+    user: Option<&str>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<Vec<String>> {
+    if uid == 0 || !(url.starts_with("https://") || url.starts_with("http://")) {
+        return None;
+    }
+    if macos {
+        return Some(vec![
+            "/bin/launchctl".into(),
+            "asuser".into(),
+            uid.to_string(),
+            "/usr/bin/sudo".into(),
+            "-u".into(),
+            format!("#{uid}"),
+            "/usr/bin/open".into(),
+            url.into(),
+        ]);
+    }
+    let user = user.filter(|u| !u.is_empty() && !u.starts_with('-'))?;
+    if env("DISPLAY").is_none() && env("WAYLAND_DISPLAY").is_none() {
+        return None;
+    }
+    let mut argv: Vec<String> = vec![
+        "runuser".into(),
+        "-u".into(),
+        user.into(),
+        "--".into(),
+        "env".into(),
+    ];
+    for key in LINUX_SESSION_VARS {
+        if let Some(v) = env(key) {
+            argv.push(format!("{key}={v}"));
+        }
+    }
+    argv.push("xdg-open".into());
+    argv.push(url.into());
+    Some(argv)
+}
+
+/// The login name of `uid`, if it has one.
+fn user_name(uid: u32) -> Option<String> {
+    let mut buf = vec![0 as libc::c_char; 4096];
+    // SAFETY: a zeroed passwd is a valid out-parameter for getpwuid_r.
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: every pointer is valid for the call and `buf.len()` is its size.
+    let rc = unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
+    if rc != 0 || result.is_null() || pwd.pw_name.is_null() {
+        return None;
+    }
+    // SAFETY: on success pw_name points at a NUL-terminated string in `buf`.
+    let name = unsafe { std::ffi::CStr::from_ptr(pwd.pw_name) };
+    name.to_str().ok().map(str::to_owned)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn session(k: &str) -> Option<String> {
+        match k {
+            "WAYLAND_DISPLAY" => Some("wayland-0".into()),
+            "XDG_RUNTIME_DIR" => Some("/run/user/1000".into()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn opens_as_the_user_on_macos() {
+        assert_eq!(
+            open_as_user_argv("https://example.invalid/r", true, 501, None, |_| None),
+            Some(
+                [
+                    "/bin/launchctl",
+                    "asuser",
+                    "501",
+                    "/usr/bin/sudo",
+                    "-u",
+                    "#501",
+                    "/usr/bin/open",
+                    "https://example.invalid/r",
+                ]
+                .map(String::from)
+                .to_vec()
+            )
+        );
+    }
+
+    #[test]
+    fn opens_as_the_user_on_linux() {
+        assert_eq!(
+            open_as_user_argv(
+                "https://example.invalid/r",
+                false,
+                1000,
+                Some("me"),
+                session
+            ),
+            Some(
+                [
+                    "runuser",
+                    "-u",
+                    "me",
+                    "--",
+                    "env",
+                    "WAYLAND_DISPLAY=wayland-0",
+                    "XDG_RUNTIME_DIR=/run/user/1000",
+                    "xdg-open",
+                    "https://example.invalid/r",
+                ]
+                .map(String::from)
+                .to_vec()
+            )
+        );
+    }
+
+    #[test]
+    fn never_opens_as_root_or_blindly() {
+        let url = "https://example.invalid/r";
+        // Root itself, or no user to run as.
+        assert_eq!(open_as_user_argv(url, true, 0, None, |_| None), None);
+        assert_eq!(
+            open_as_user_argv(url, false, 0, Some("root"), session),
+            None
+        );
+        assert_eq!(open_as_user_argv(url, false, 1000, None, session), None);
+        assert_eq!(
+            open_as_user_argv(url, false, 1000, Some("-x"), session),
+            None
+        );
+        // No display to open on.
+        assert_eq!(
+            open_as_user_argv(url, false, 1000, Some("me"), |_| None),
+            None
+        );
+        // Not a web link: it could be read as an option.
+        assert_eq!(
+            open_as_user_argv("-a Terminal", true, 501, None, |_| None),
+            None
+        );
+        assert_eq!(
+            open_as_user_argv("file:///etc", false, 1000, Some("me"), session),
+            None
+        );
+    }
 
     const FIXTURE: &str = include_str!("../tests/data/release-latest.json");
 

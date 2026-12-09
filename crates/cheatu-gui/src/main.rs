@@ -2666,8 +2666,14 @@ impl CheatuApp {
                 });
             }
             None => {
-                update::open_url(ctx, &release.page_url);
-                self.status = "cheatu can't update itself here; opened the download page.".into();
+                self.status = match update::open_url(ctx, &release.page_url) {
+                    Some(msg) => msg,
+                    // A macOS app that can't be replaced (e.g. not writable).
+                    None if app_bundle::running_bundle().is_some() => {
+                        "cheatu can't update itself here; opened the download page.".into()
+                    }
+                    None => "Opened the download page.".into(),
+                };
             }
         }
     }
@@ -2740,12 +2746,22 @@ impl CheatuApp {
         }
     }
 
-    /// The newer version to announce, unless hidden or in Flatpak.
+    /// The newer version to announce, unless checking is off, hidden or in
+    /// Flatpak.
     fn announced_version(&self) -> Option<update::Version> {
-        if self.update_later || update::in_flatpak() {
+        if !self.check_updates || self.update_later || update::in_flatpak() {
             return None;
         }
         update::notice(update::running_version(), self.latest_known.as_ref())
+    }
+
+    /// The update bar shows a newer version, and stays while an update runs,
+    /// has finished or failed, even when the offer itself went away.
+    fn update_bar_visible(&self) -> bool {
+        self.update_job.is_some()
+            || self.updated_to.is_some()
+            || self.update_error.is_some()
+            || self.announced_version().is_some()
     }
 
     /// The preferences as they are now, for saving.
@@ -2954,7 +2970,7 @@ impl eframe::App for CheatuApp {
             });
             ui.add_space(4.0);
         });
-        if let Some(new) = self.announced_version() {
+        if self.update_bar_visible() {
             enum BarAction {
                 ReleasePage,
                 Update,
@@ -2963,7 +2979,7 @@ impl eframe::App for CheatuApp {
                 Later,
             }
             let mut action = None;
-            let new_text = format!("{}.{}.{}", new.0, new.1, new.2);
+            let announced = self.announced_version();
             egui::TopBottomPanel::top("update").show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(job) = &self.update_job {
@@ -2998,11 +3014,11 @@ impl eframe::App for CheatuApp {
                         if ui.button("Later").clicked() {
                             action = Some(BarAction::Later);
                         }
-                    } else {
+                    } else if let Some(new) = announced {
                         let running = update::running_version();
                         ui.label(format!(
-                            "⬆ cheatu v{new_text} is available (you have v{}.{}.{})",
-                            running.0, running.1, running.2
+                            "⬆ cheatu v{}.{}.{} is available (you have v{}.{}.{})",
+                            new.0, new.1, new.2, running.0, running.1, running.2
                         ));
                         if ui.button("What's new").clicked() {
                             action = Some(BarAction::ReleasePage);
@@ -3019,7 +3035,9 @@ impl eframe::App for CheatuApp {
             match action {
                 Some(BarAction::ReleasePage) => {
                     if let Some(k) = &self.latest_known {
-                        update::open_url(ctx, &k.page_url);
+                        if let Some(msg) = update::open_url(ctx, &k.page_url) {
+                            self.status = msg;
+                        }
                     }
                 }
                 Some(BarAction::Update) => self.start_update(ctx),
@@ -3821,6 +3839,8 @@ impl eframe::App for CheatuApp {
         }
 
         // ---- About ------------------------------------------------------
+        const HOMEPAGE: &str = "https://github.com/carroarmato0/cheatu";
+        let mut open_homepage = false;
         egui::Window::new("About cheatu")
             .open(&mut self.show_about)
             .collapsible(false)
@@ -3840,10 +3860,18 @@ impl eframe::App for CheatuApp {
                     ui.add_space(4.0);
                     ui.label("A memory scanner and cheat tool for games on Linux and macOS,\nincluding Wine/Proton and RPG Maker titles.");
                     ui.add_space(4.0);
-                    ui.hyperlink("https://github.com/carroarmato0/cheatu");
+                    // Through `update::open_url`: never a browser as root.
+                    if ui.link(HOMEPAGE).on_hover_text(HOMEPAGE).clicked() {
+                        open_homepage = true;
+                    }
                     ui.add_space(4.0);
                 });
             });
+        if open_homepage {
+            if let Some(msg) = update::open_url(ctx, HOMEPAGE) {
+                self.status = msg;
+            }
+        }
 
         // ---- Settings ---------------------------------------------------
         let mut theme = self.theme;
@@ -3901,15 +3929,17 @@ impl eframe::App for CheatuApp {
         if let (Some(install), Some(b)) = (cli_action, &bundle) {
             // The admin prompt blocks; it is modal anyway.
             self.status = if install {
-                match app_bundle::install_cli(b) {
-                    Ok(()) => "Installed the cheatu command.".to_string(),
-                    Err(e) => format!("Not installed: {e}."),
-                }
+                cli_link_status(
+                    app_bundle::install_cli(b),
+                    "Installed the cheatu command.",
+                    "Not installed",
+                )
             } else {
-                match app_bundle::remove_cli(b) {
-                    Ok(()) => "Removed the cheatu command.".to_string(),
-                    Err(e) => format!("Not removed: {e}."),
-                }
+                cli_link_status(
+                    app_bundle::remove_cli(b),
+                    "Removed the cheatu command.",
+                    "Not removed",
+                )
             };
         }
         if theme != self.theme {
@@ -4323,6 +4353,22 @@ fn download_text(version: &str, done: u64, total: u64) -> String {
     }
 }
 
+/// The status line after installing or removing the command-line link. A
+/// cancelled admin prompt (osascript error -128) just says so.
+fn cli_link_status(result: std::io::Result<()>, done: &str, failed: &str) -> String {
+    match result {
+        Ok(()) => done.to_string(),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("(-128)") {
+                "Cancelled.".to_string()
+            } else {
+                format!("{failed}: {}.", msg.trim().trim_end_matches('.'))
+            }
+        }
+    }
+}
+
 /// Who the relaunched app runs as: `None` = as this process (not root).
 /// As root, never root: the owner of HOME, else of the bundle, else
 /// `SUDO_UID`, else an error (and cheatu stays open).
@@ -4359,24 +4405,35 @@ fn relaunch_command(bundle: &Path, uid: Option<u32>) -> std::process::Command {
     cmd
 }
 
+/// The user to start things as (see [`relaunch_uid`]): `None` when not
+/// root. Also used to open links in the browser, which must never run as
+/// root.
+fn desktop_user_uid() -> Result<Option<u32>, String> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    if euid != 0 {
+        return Ok(None);
+    }
+    let home_owner = std::env::var_os("HOME")
+        .and_then(|h| settings::home_owner(Path::new(&h)).ok())
+        .map(|(uid, _)| uid);
+    let bundle_owner = app_bundle::running_bundle()
+        .and_then(|b| std::fs::metadata(b).ok())
+        .map(|m| m.uid());
+    // `sudo` sets SUDO_UID; `pkexec` (Linux) sets PKEXEC_UID.
+    let sudo_uid = ["SUDO_UID", "PKEXEC_UID"]
+        .into_iter()
+        .find_map(|k| std::env::var(k).ok().and_then(|u| u.parse().ok()));
+    relaunch_uid(euid, home_owner, bundle_owner, sudo_uid)
+}
+
 /// Starts a new instance of the running app bundle without waiting for it.
 /// As root (elevated), it runs as the owner of `$HOME`, not as root: the
 /// user elevates again as usual.
 fn relaunch() -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
     let bundle = app_bundle::running_bundle().ok_or("cheatu is not running from an app")?;
-    // SAFETY: geteuid has no preconditions.
-    let euid = unsafe { libc::geteuid() };
-    let uid = if euid == 0 {
-        let home_owner = std::env::var_os("HOME")
-            .and_then(|h| settings::home_owner(Path::new(&h)).ok())
-            .map(|(uid, _)| uid);
-        let bundle_owner = std::fs::metadata(&bundle).ok().map(|m| m.uid());
-        let sudo_uid = std::env::var("SUDO_UID").ok().and_then(|u| u.parse().ok());
-        relaunch_uid(euid, home_owner, bundle_owner, sudo_uid)?
-    } else {
-        None
-    };
+    let uid = desktop_user_uid()?;
     relaunch_command(&bundle, uid)
         .spawn()
         .map(drop)
@@ -4511,15 +4568,84 @@ mod tests {
     #[test]
     fn later_hides_until_restart() {
         let mut app = CheatuApp {
+            check_updates: true,
             latest_known: Some(known("99.0.0")),
             ..Default::default()
         };
         if !update::in_flatpak() {
             assert!(app.announced_version().is_some());
+            assert!(app.update_bar_visible());
         }
         app.update_later = true;
         assert!(app.announced_version().is_none());
+        assert!(!app.update_bar_visible());
         assert_eq!(app.settings().latest_known, Some(known("99.0.0")));
+    }
+
+    /// Turning "Check for updates" off hides the offer, but keeps what it
+    /// knew for when it is turned back on.
+    #[test]
+    fn checking_off_hides_the_offer() {
+        let mut app = CheatuApp {
+            check_updates: false,
+            latest_known: Some(known("99.0.0")),
+            ..Default::default()
+        };
+        assert!(app.announced_version().is_none());
+        assert!(!app.update_bar_visible());
+        assert_eq!(app.settings().latest_known, Some(known("99.0.0")));
+        app.check_updates = true;
+        if !update::in_flatpak() {
+            assert!(app.announced_version().is_some());
+        }
+    }
+
+    /// An update running, done or failed keeps the bar (Cancel, Restart now)
+    /// even when the offer went away, e.g. a check landed mid-install.
+    #[test]
+    fn update_bar_stays_while_updating() {
+        let (_tx, rx) = mpsc::channel();
+        let mut app = CheatuApp {
+            check_updates: false,
+            latest_known: None,
+            update_job: Some(UpdateJob {
+                progress: Arc::default(),
+                result: rx,
+                version: "9.9.9".into(),
+            }),
+            ..Default::default()
+        };
+        assert!(app.update_bar_visible());
+        app.update_job = None;
+        app.updated_to = Some("9.9.9".into());
+        assert!(app.update_bar_visible());
+        app.updated_to = None;
+        app.update_error = Some("The download failed.".into());
+        assert!(app.update_bar_visible());
+        app.update_error = None;
+        assert!(!app.update_bar_visible());
+    }
+
+    #[test]
+    fn cli_link_status_texts() {
+        use std::io;
+        assert_eq!(
+            cli_link_status(Ok(()), "Installed the cheatu command.", "Not installed"),
+            "Installed the cheatu command."
+        );
+        let cancelled = io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "0:62: execution error: User canceled. (-128)",
+        );
+        assert_eq!(
+            cli_link_status(Err(cancelled), "x", "Not installed"),
+            "Cancelled."
+        );
+        let other = io::Error::new(io::ErrorKind::AlreadyExists, "it belongs elsewhere.");
+        assert_eq!(
+            cli_link_status(Err(other), "x", "Not removed"),
+            "Not removed: it belongs elsewhere."
+        );
     }
 
     /// A memory map read in the background is swapped in, unless it read
