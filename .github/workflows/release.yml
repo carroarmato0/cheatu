@@ -96,19 +96,25 @@ jobs:
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Build universal app bundle
-        run: UNIVERSAL=1 ZIP=1 packaging/macos/build-app.sh "${GITHUB_REF_NAME#v}"
+        run: UNIVERSAL=1 ZIP=1 DMG=1 packaging/macos/build-app.sh "${GITHUB_REF_NAME#v}"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: macos-app
-          path: dist/*.zip
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/*.sha256
 
       - name: Attach to release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*-macos-universal.zip
+          files: |
+            dist/*-macos-universal.dmg
+            dist/*-macos-universal.zip
+            dist/*-macos-universal.*.sha256
 
   # ---- AUR (optional) ---------------------------------------------------
   # Publishes packaging/aur/PKGBUILD to the AUR. Requires an SSH key stored in
