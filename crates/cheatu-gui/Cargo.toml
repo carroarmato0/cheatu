@@ -20,6 +20,7 @@ cheatu-inject = { path = "../cheatu-inject" }
 eframe = "0.29"
 egui_extras = { version = "0.29", features = ["svg"] }
 serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls"] }
 libc.workspace = true
 
 # The native save/open panels: files picked there are reachable even when

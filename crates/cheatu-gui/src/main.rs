@@ -17,6 +17,7 @@ mod screen;
 mod settings;
 mod start_screen;
 mod theme;
+mod update;
 mod wizard;
 mod wizard_ui;
 
