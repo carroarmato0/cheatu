@@ -29,16 +29,16 @@
       "browser_download_url": "https://github.com/carroarmato0/cheatu/releases/download/v1.3.0/cheatu_1.3.0_amd64.snap"
     },
     {
-      "name": "cheatu-1.3.0-macos.dmg",
-      "browser_download_url": "https://github.com/carroarmato0/cheatu/releases/download/v1.3.0/cheatu-1.3.0-macos.dmg"
+      "name": "cheatu-1.3.0-macos-universal.dmg",
+      "browser_download_url": "https://github.com/carroarmato0/cheatu/releases/download/v1.3.0/cheatu-1.3.0-macos-universal.dmg"
     },
     {
       "name": "cheatu-1.3.0-macos-universal.zip.sha256",
       "browser_download_url": "https://github.com/carroarmato0/cheatu/releases/download/v1.3.0/cheatu-1.3.0-macos-universal.zip.sha256"
     },
     {
-      "name": "cheatu-1.3.0-macos.dmg.sha256",
-      "browser_download_url": "https://github.com/carroarmato0/cheatu/releases/download/v1.3.0/cheatu-1.3.0-macos.dmg.sha256"
+      "name": "cheatu-1.3.0-macos-universal.dmg.sha256",
+      "browser_download_url": "https://github.com/carroarmato0/cheatu/releases/download/v1.3.0/cheatu-1.3.0-macos-universal.dmg.sha256"
     }
   ]
 }

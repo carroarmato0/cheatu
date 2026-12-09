@@ -1,6 +1,4 @@
 //! The release feed: what the newest release is and when to announce it.
-// used from Task 6
-#![allow(dead_code)]
 
 use std::path::Path;
 use std::time::Duration;
@@ -78,7 +76,7 @@ pub fn parse_release(json: &str, platform: Platform) -> Option<KnownRelease> {
 }
 
 pub fn check_due(enabled: bool, last: Option<u64>, now: u64) -> bool {
-    enabled && last.is_none_or(|t| now.saturating_sub(t) >= 86_400)
+    enabled && last.is_none_or(|t| t > now || now - t >= 86_400)
 }
 
 /// The newer version to announce, if any.
@@ -195,6 +193,10 @@ mod tests {
         assert!(!check_due(true, Some(1_000), 1_000 + 86_399));
         assert!(check_due(true, Some(1_000), 1_000 + 86_400));
         assert!(!check_due(false, None, 1_000));
+        assert!(
+            check_due(true, Some(5_000), 1_000),
+            "a stored time in the future is clock skew"
+        );
     }
 
     #[test]

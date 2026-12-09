@@ -1436,6 +1436,12 @@ struct CheatuApp {
     last_update_check: Option<u64>,
     /// The newest release seen; carried so saving keeps it.
     latest_known: Option<settings::KnownRelease>,
+    /// A release check running in the background.
+    update_check: Option<Receiver<Option<settings::KnownRelease>>>,
+    /// "Later" was pressed: no bar until the next start.
+    update_later: bool,
+    /// The first frame starts the daily check.
+    update_check_started: bool,
 }
 
 impl CheatuApp {
@@ -2571,6 +2577,63 @@ impl CheatuApp {
         }
     }
 
+    fn update_platform() -> update::Platform {
+        if app_bundle::running_bundle().is_some() {
+            update::Platform::MacBundle
+        } else {
+            update::Platform::Other
+        }
+    }
+
+    /// Starts the daily release check in the background, if one is due.
+    fn start_update_check(&mut self, now: u64) {
+        if self.update_check.is_some()
+            || update::in_flatpak()
+            || !update::check_due(self.check_updates, self.last_update_check, now)
+        {
+            return;
+        }
+        let platform = Self::update_platform();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::fetch_latest(platform));
+        });
+        self.update_check = Some(rx);
+    }
+
+    /// Takes a finished check's result. True when the settings changed and
+    /// should be saved.
+    fn poll_update_check(&mut self, now: u64) -> bool {
+        let Some(rx) = &self.update_check else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Some(release)) => {
+                self.update_check = None;
+                self.latest_known = Some(release);
+                self.last_update_check = Some(now);
+                true
+            }
+            Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                self.update_check = None;
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+        }
+    }
+
+    /// The newer version to announce, unless hidden or in Flatpak.
+    fn announced_version(&self) -> Option<update::Version> {
+        if self.update_later || update::in_flatpak() {
+            return None;
+        }
+        update::notice(update::running_version(), self.latest_known.as_ref())
+    }
+
+    fn show_update_bar(&self) -> bool {
+        self.announced_version().is_some()
+    }
+
     /// The preferences as they are now, for saving.
     fn settings(&self) -> settings::Settings {
         settings::Settings {
@@ -2700,6 +2763,19 @@ impl eframe::App for CheatuApp {
         }
         let mut do_detach = false;
         let mut advanced_changed = false;
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if !self.update_check_started {
+            self.update_check_started = true;
+            self.start_update_check(now_secs);
+        }
+        if self.poll_update_check(now_secs) {
+            if let Err(e) = settings::save(&self.settings()) {
+                self.status = format!("Could not save the settings: {e}.");
+            }
+        }
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -2756,6 +2832,28 @@ impl eframe::App for CheatuApp {
             });
             ui.add_space(4.0);
         });
+        let announced = self.announced_version().zip(self.latest_known.clone());
+        if let (true, Some((new, known))) = (self.show_update_bar(), announced) {
+            let running = update::running_version();
+            egui::TopBottomPanel::top("update").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "⬆ cheatu v{}.{}.{} is available (you have v{}.{}.{})",
+                        new.0, new.1, new.2, running.0, running.1, running.2
+                    ));
+                    if ui.button("What's new").clicked() {
+                        update::open_url(ctx, &known.page_url);
+                    }
+                    // Task 8 turns this into an in-app install.
+                    if ui.button("Update").clicked() {
+                        update::open_url(ctx, &known.page_url);
+                    }
+                    if ui.button("Later").clicked() {
+                        self.update_later = true;
+                    }
+                });
+            });
+        }
         if do_detach {
             self.detach();
         }
@@ -3586,7 +3684,9 @@ impl eframe::App for CheatuApp {
                     ui.selectable_value(&mut theme, ThemePref::Dark, "Dark");
                     ui.selectable_value(&mut theme, ThemePref::Light, "Light");
                 });
-                ui.checkbox(&mut check_updates, "Check for updates");
+                if !update::in_flatpak() {
+                    ui.checkbox(&mut check_updates, "Check for updates");
+                }
                 if let Some(state) = &cli_state {
                     ui.horizontal(|ui| {
                         ui.label("Command-line tool:");
@@ -4002,6 +4102,7 @@ impl eframe::App for CheatuApp {
             || self.scanning
             || self.aob_pending.is_some()
             || self.maps_pending.is_some()
+            || self.update_check.is_some()
             || self.sig_pending.is_some()
             || self.pointer_window.as_ref().is_some_and(|w| w.busy())
             || self.wizard.as_ref().is_some_and(|w| w.needs_repaint())
@@ -4083,6 +4184,72 @@ mod tests {
         assert_eq!(app.rpg_pick, RpgPick::Memory);
         assert_eq!(app.attached_rpg, Some(cheatu_inject::Engine::RpgMakerMZ));
         assert_eq!(screen::screen(&app.screen_state()), Screen::Guided);
+    }
+
+    fn known(v: &str) -> settings::KnownRelease {
+        settings::KnownRelease {
+            version: v.into(),
+            page_url: "https://example.invalid/r".into(),
+            zip_url: None,
+            sha_url: None,
+        }
+    }
+
+    #[test]
+    fn found_release_is_saved_and_announced() {
+        let mut app = CheatuApp {
+            check_updates: true,
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        app.update_check = Some(rx);
+        tx.send(Some(known("99.0.0"))).unwrap();
+        assert!(app.poll_update_check(5_000));
+        assert_eq!(app.last_update_check, Some(5_000));
+        assert_eq!(app.latest_known, Some(known("99.0.0")));
+        assert_eq!(
+            update::notice(update::running_version(), app.latest_known.as_ref()),
+            Some(update::Version(99, 0, 0))
+        );
+        assert!(app.update_check.is_none());
+    }
+
+    #[test]
+    fn failed_check_changes_nothing() {
+        let mut app = CheatuApp {
+            check_updates: true,
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        app.update_check = Some(rx);
+        tx.send(None).unwrap();
+        assert!(!app.poll_update_check(5_000));
+        assert_eq!(app.last_update_check, None);
+        assert_eq!(app.latest_known, None);
+        assert!(app.update_check.is_none());
+    }
+
+    #[test]
+    fn pending_check_stays_pending() {
+        let mut app = CheatuApp::default();
+        let (_tx, rx) = mpsc::channel();
+        app.update_check = Some(rx);
+        assert!(!app.poll_update_check(1));
+        assert!(app.update_check.is_some());
+    }
+
+    #[test]
+    fn later_hides_until_restart() {
+        let mut app = CheatuApp {
+            latest_known: Some(known("99.0.0")),
+            ..Default::default()
+        };
+        if !update::in_flatpak() {
+            assert!(app.show_update_bar());
+        }
+        app.update_later = true;
+        assert!(!app.show_update_bar());
+        assert_eq!(app.settings().latest_known, Some(known("99.0.0")));
     }
 
     /// A memory map read in the background is swapped in, unless it read
