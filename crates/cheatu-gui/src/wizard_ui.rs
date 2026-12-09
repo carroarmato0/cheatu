@@ -543,6 +543,11 @@ impl WizardWindow {
         self.job.is_some() || matches!(self.view.step, Step::WaitRestart { .. })
     }
 
+    /// A search is running.
+    pub fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
     /// Waiting for the user to restart the game: its exit is expected.
     pub fn waiting_for_restart(&self) -> bool {
         matches!(self.view.step, Step::WaitRestart { .. })

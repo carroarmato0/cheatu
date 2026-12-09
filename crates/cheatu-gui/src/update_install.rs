@@ -1,11 +1,6 @@
 //! Installing an update on macOS: download the release zip and its checksum
 //! next to the app, verify, unpack, and swap the new bundle into place.
 
-// Only the macOS app bundle installs updates, so off macOS only the tests use this.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
-// used from Task 8 (the notice bar); remove then, keeping the line above
-#![allow(dead_code)]
-
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};

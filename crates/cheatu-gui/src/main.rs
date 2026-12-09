@@ -385,6 +385,9 @@ impl NextMode {
     }
 }
 
+/// A running `update_install::install`: its progress and its result.
+type UpdateJob = (Arc<update_install::Progress>, Receiver<Result<(), String>>);
+
 /// A question in a small window, waiting for an answer.
 #[derive(Copy, Clone)]
 enum Confirm {
@@ -1443,6 +1446,12 @@ struct CheatuApp {
     update_later: bool,
     /// The first frame starts the daily check.
     update_check_started: bool,
+    /// An update being downloaded and installed in the background.
+    update_job: Option<UpdateJob>,
+    /// The version just installed over this app; restart to run it.
+    updated_to: Option<String>,
+    /// Why the last update failed.
+    update_error: Option<String>,
 }
 
 impl CheatuApp {
@@ -2534,6 +2543,16 @@ impl CheatuApp {
                 self.elevate_now = Some(pid);
                 None
             }
+            Pending::Restart => {
+                match relaunch() {
+                    Ok(()) => {
+                        self.allow_close = true;
+                        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+                    }
+                    Err(e) => self.status = format!("Could not restart cheatu: {e}."),
+                }
+                None
+            }
         }
     }
 
@@ -2578,6 +2597,83 @@ impl CheatuApp {
         }
     }
 
+    /// Why "Restart now" must wait, if it must: a restart would cut a scan
+    /// short or stop frozen cheats.
+    fn restart_blocked(&self) -> Option<&'static str> {
+        let searching = self.scanning
+            || self.aob_pending.is_some()
+            || self.sig_pending.is_some()
+            || self.pointer_window.as_ref().is_some_and(|w| w.busy())
+            || self.wizard.as_ref().is_some_and(|w| w.busy());
+        if searching {
+            Some("Wait for the search to finish.")
+        } else if self.saved.iter().any(|e| e.entry.frozen) {
+            Some("Unfreeze your cheats first: a restart would stop them.")
+        } else {
+            None
+        }
+    }
+
+    /// "Restart now": unsaved cheats are asked about, as when quitting.
+    /// Returns whether to restart now.
+    fn request_restart(&mut self) -> bool {
+        if self.restart_blocked().is_some() {
+            return false;
+        }
+        if self.saved_mark.is_dirty(&self.saved) {
+            self.confirm = Some(Confirm::Unsaved(Pending::Restart));
+            false
+        } else {
+            true
+        }
+    }
+
+    /// "Update": install in the background when this app can replace
+    /// itself; otherwise open the download page.
+    fn start_update(&mut self, ctx: &eframe::egui::Context) {
+        let Some(release) = self.latest_known.clone() else {
+            return;
+        };
+        self.update_error = None;
+        match app_bundle::running_bundle().filter(|b| update_install::can_update(b)) {
+            Some(bundle) => {
+                let progress = Arc::new(update_install::Progress::default());
+                let (tx, rx) = mpsc::channel();
+                let p = progress.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(update_install::install(&release, &bundle, &p));
+                });
+                self.update_job = Some((progress, rx));
+            }
+            None => {
+                update::open_url(ctx, &release.page_url);
+                self.status = "cheatu can't update itself here; opened the download page.".into();
+            }
+        }
+    }
+
+    /// Takes a finished update's result.
+    fn poll_update_job(&mut self) {
+        let Some((progress, rx)) = &self.update_job else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("The update stopped unexpectedly.".into()),
+        };
+        let cancelled = progress.cancel.load(Ordering::Relaxed);
+        self.update_job = None;
+        match result {
+            Ok(()) => {
+                self.updated_to = self.latest_known.as_ref().map(|k| k.version.clone());
+            }
+            // Back to the offer; the status bar says it stopped.
+            Err(e) if cancelled => self.status = e,
+            Err(e) => self.update_error = Some(e),
+        }
+    }
+
     fn update_platform() -> update::Platform {
         if app_bundle::running_bundle().is_some() {
             update::Platform::MacBundle
@@ -2589,6 +2685,8 @@ impl CheatuApp {
     /// Starts the daily release check in the background, if one is due.
     fn start_update_check(&mut self, now: u64) {
         if self.update_check.is_some()
+            || self.update_job.is_some()
+            || self.updated_to.is_some()
             || update::in_flatpak()
             || !update::check_due(self.check_updates, self.last_update_check, now)
         {
@@ -2629,10 +2727,6 @@ impl CheatuApp {
             return None;
         }
         update::notice(update::running_version(), self.latest_known.as_ref())
-    }
-
-    fn show_update_bar(&self) -> bool {
-        self.announced_version().is_some()
     }
 
     /// The preferences as they are now, for saving.
@@ -2772,6 +2866,7 @@ impl eframe::App for CheatuApp {
             self.update_check_started = true;
             self.start_update_check(now_secs);
         }
+        self.poll_update_job();
         if self.poll_update_check(now_secs) {
             if let Err(e) = settings::save(&self.settings()) {
                 self.status = format!("Could not save the settings: {e}.");
@@ -2833,27 +2928,91 @@ impl eframe::App for CheatuApp {
             });
             ui.add_space(4.0);
         });
-        let announced = self.announced_version().zip(self.latest_known.clone());
-        if let (true, Some((new, known))) = (self.show_update_bar(), announced) {
-            let running = update::running_version();
+        if let Some(new) = self.announced_version() {
+            enum BarAction {
+                ReleasePage,
+                Update,
+                Cancel,
+                Restart,
+                Later,
+            }
+            let mut action = None;
+            let new_text = format!("{}.{}.{}", new.0, new.1, new.2);
             egui::TopBottomPanel::top("update").show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(format!(
-                        "⬆ cheatu v{}.{}.{} is available (you have v{}.{}.{})",
-                        new.0, new.1, new.2, running.0, running.1, running.2
-                    ));
-                    if ui.button("What's new").clicked() {
-                        update::open_url(ctx, &known.page_url);
-                    }
-                    // Task 8 turns this into an in-app install.
-                    if ui.button("Update").clicked() {
-                        update::open_url(ctx, &known.page_url);
-                    }
-                    if ui.button("Later").clicked() {
-                        self.update_later = true;
+                    if let Some((progress, _)) = &self.update_job {
+                        ui.spinner();
+                        ui.label(download_text(
+                            &new_text,
+                            progress.done.load(Ordering::Relaxed),
+                            progress.total.load(Ordering::Relaxed),
+                        ));
+                        if ui.button("Cancel").clicked() {
+                            action = Some(BarAction::Cancel);
+                        }
+                    } else if let Some(v) = &self.updated_to {
+                        ui.label(format!("Updated to v{v}."));
+                        let blocked = self.restart_blocked();
+                        let restart =
+                            ui.add_enabled(blocked.is_none(), egui::Button::new("Restart now"));
+                        if restart
+                            .on_disabled_hover_text(blocked.unwrap_or_default())
+                            .clicked()
+                        {
+                            action = Some(BarAction::Restart);
+                        }
+                    } else if let Some(e) = &self.update_error {
+                        ui.colored_label(warn_color(ui), e);
+                        if ui.button("Try again").clicked() {
+                            action = Some(BarAction::Update);
+                        }
+                        if ui.button("Download page").clicked() {
+                            action = Some(BarAction::ReleasePage);
+                        }
+                        if ui.button("Later").clicked() {
+                            action = Some(BarAction::Later);
+                        }
+                    } else {
+                        let running = update::running_version();
+                        ui.label(format!(
+                            "⬆ cheatu v{new_text} is available (you have v{}.{}.{})",
+                            running.0, running.1, running.2
+                        ));
+                        if ui.button("What's new").clicked() {
+                            action = Some(BarAction::ReleasePage);
+                        }
+                        if ui.button("Update").clicked() {
+                            action = Some(BarAction::Update);
+                        }
+                        if ui.button("Later").clicked() {
+                            action = Some(BarAction::Later);
+                        }
                     }
                 });
             });
+            match action {
+                Some(BarAction::ReleasePage) => {
+                    if let Some(k) = &self.latest_known {
+                        update::open_url(ctx, &k.page_url);
+                    }
+                }
+                Some(BarAction::Update) => self.start_update(ctx),
+                Some(BarAction::Cancel) => {
+                    if let Some((progress, _)) = &self.update_job {
+                        progress.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+                Some(BarAction::Restart) => {
+                    if self.request_restart() {
+                        open_dialog = open_dialog.or(self.go_ahead(ctx, Pending::Restart));
+                    }
+                }
+                Some(BarAction::Later) => {
+                    self.update_later = true;
+                    self.update_error = None;
+                }
+                None => {}
+            }
         }
         if do_detach {
             self.detach();
@@ -3742,6 +3901,8 @@ impl eframe::App for CheatuApp {
             if let Err(e) = settings::save(&self.settings()) {
                 self.status = format!("Could not save the settings: {e}.");
             }
+            // Turned on: check now if one is due, not at the next start.
+            self.start_update_check(now_secs);
         }
 
         // A search started before the edit must not land on the new
@@ -4104,6 +4265,7 @@ impl eframe::App for CheatuApp {
             || self.aob_pending.is_some()
             || self.maps_pending.is_some()
             || self.update_check.is_some()
+            || self.update_job.is_some()
             || self.sig_pending.is_some()
             || self.pointer_window.as_ref().is_some_and(|w| w.busy())
             || self.wizard.as_ref().is_some_and(|w| w.needs_repaint())
@@ -4112,6 +4274,60 @@ impl eframe::App for CheatuApp {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
     }
+}
+
+/// The update bar's line while `install` runs.
+fn download_text(version: &str, done: u64, total: u64) -> String {
+    let mb = |b: u64| b as f64 / 1_000_000.0;
+    if total == 0 {
+        format!("Downloading v{version}… {:.1} MB", mb(done))
+    } else if done >= total {
+        format!("Installing v{version}…")
+    } else {
+        format!(
+            "Downloading v{version}… {:.1}/{:.1} MB",
+            mb(done),
+            mb(total)
+        )
+    }
+}
+
+/// `open -n <bundle>`; as `uid` (in that user's login session) when given.
+fn relaunch_command(bundle: &Path, uid: Option<u32>) -> std::process::Command {
+    let mut cmd;
+    match uid {
+        Some(uid) => {
+            cmd = std::process::Command::new("/bin/launchctl");
+            cmd.args(["asuser", &uid.to_string(), "/usr/bin/sudo", "-u"])
+                .arg(format!("#{uid}"))
+                .arg("/usr/bin/open");
+        }
+        None => cmd = std::process::Command::new("/usr/bin/open"),
+    }
+    cmd.arg("-n").arg(bundle);
+    cmd
+}
+
+/// Starts a new instance of the running app bundle without waiting for it.
+/// As root (elevated), it runs as the owner of `$HOME`, not as root: the
+/// user elevates again as usual.
+fn relaunch() -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let bundle = app_bundle::running_bundle().ok_or("cheatu is not running from an app")?;
+    // SAFETY: geteuid has no preconditions.
+    let uid = if unsafe { libc::geteuid() } == 0 {
+        let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+        let owner = std::fs::metadata(&home)
+            .map_err(|e| format!("cannot read {}: {e}", Path::new(&home).display()))?
+            .uid();
+        (owner != 0).then_some(owner)
+    } else {
+        None
+    };
+    relaunch_command(&bundle, uid)
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 /// The comparison, Narrow down and Undo only mean something after a first
@@ -4246,10 +4462,10 @@ mod tests {
             ..Default::default()
         };
         if !update::in_flatpak() {
-            assert!(app.show_update_bar());
+            assert!(app.announced_version().is_some());
         }
         app.update_later = true;
-        assert!(!app.show_update_bar());
+        assert!(!app.announced_version().is_some());
         assert_eq!(app.settings().latest_known, Some(known("99.0.0")));
     }
 
@@ -4361,6 +4577,100 @@ mod tests {
         app.open_file_dialog(DialogPurpose::SaveTable);
         assert!(app.file_dialog.is_none());
         assert_eq!(app.after_save, None);
+    }
+
+    /// Restarting would interrupt a scan or drop a freeze: not now.
+    #[test]
+    fn restart_is_blocked_while_busy() {
+        assert_eq!(CheatuApp::default().restart_blocked(), None);
+        let scanning = CheatuApp {
+            scanning: true,
+            ..Default::default()
+        };
+        assert!(scanning.restart_blocked().is_some());
+        let frozen = CheatuApp {
+            saved: vec![cheat("\"game\"+0x10", "1", true)],
+            ..Default::default()
+        };
+        assert!(frozen.restart_blocked().is_some());
+        let unfrozen = CheatuApp {
+            saved: vec![cheat("\"game\"+0x10", "1", false)],
+            ..Default::default()
+        };
+        assert_eq!(unfrozen.restart_blocked(), None);
+    }
+
+    /// Restart goes through the quit path: unsaved cheats are asked about.
+    #[test]
+    fn restart_with_unsaved_cheats_asks_first() {
+        let mut app = CheatuApp {
+            saved: vec![cheat("\"game\"+0x10", "1", false)],
+            ..Default::default()
+        };
+        assert!(!app.request_restart());
+        assert!(matches!(
+            app.confirm,
+            Some(Confirm::Unsaved(Pending::Restart))
+        ));
+        let mut clean = CheatuApp::default();
+        assert!(clean.request_restart());
+        assert!(clean.confirm.is_none());
+    }
+
+    /// A blocked restart neither asks nor goes ahead.
+    #[test]
+    fn blocked_restart_does_nothing() {
+        let mut app = CheatuApp {
+            saved: vec![cheat("\"game\"+0x10", "1", true)],
+            ..Default::default()
+        };
+        assert!(!app.request_restart());
+        assert!(app.confirm.is_none());
+    }
+
+    #[test]
+    fn relaunch_runs_as_the_home_owner_when_root() {
+        let bundle = Path::new("/Applications/cheatu.app");
+        let args = |c: &std::process::Command| {
+            std::iter::once(c.get_program())
+                .chain(c.get_args())
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            args(&relaunch_command(bundle, None)),
+            ["/usr/bin/open", "-n", "/Applications/cheatu.app"]
+        );
+        assert_eq!(
+            args(&relaunch_command(bundle, Some(501))),
+            [
+                "/bin/launchctl",
+                "asuser",
+                "501",
+                "/usr/bin/sudo",
+                "-u",
+                "#501",
+                "/usr/bin/open",
+                "-n",
+                "/Applications/cheatu.app"
+            ]
+        );
+    }
+
+    #[test]
+    fn download_progress_text() {
+        assert_eq!(
+            download_text("1.4.0", 1_500_000, 0),
+            "Downloading v1.4.0… 1.5 MB"
+        );
+        assert_eq!(
+            download_text("1.4.0", 1_500_000, 12_000_000),
+            "Downloading v1.4.0… 1.5/12.0 MB"
+        );
+        assert_eq!(
+            download_text("1.4.0", 12_000_000, 12_000_000),
+            "Installing v1.4.0…"
+        );
     }
 
     /// I4: "Ask for them" relaunches cheatu; unsaved cheats are asked about.

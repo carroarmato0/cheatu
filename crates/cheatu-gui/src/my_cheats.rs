@@ -481,6 +481,8 @@ pub enum Pending {
     Open,
     /// Relaunch with admin rights (and attach to this game).
     Elevate(Option<i32>),
+    /// Relaunch the updated app.
+    Restart,
 }
 
 /// The answer to "Save changes?".
