@@ -128,6 +128,14 @@ pub fn save_to(path: &Path, home: &Path, s: &Settings) -> io::Result<()> {
     give_config_to_home_owner(path, home)
 }
 
+/// The (uid, gid) owning `home`: elevated, cheatu keeps the user's HOME, so
+/// this is the user behind the root instance.
+pub fn home_owner(home: &Path) -> std::io::Result<(u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(home)?;
+    Ok((m.uid(), m.gid()))
+}
+
 /// Elevated, cheatu keeps the user's HOME, so it writes the user's config: as
 /// root, hand the config directory and file to the owner of `home`, or the
 /// user's own cheatu can no longer save there. Also repairs a directory an
@@ -138,8 +146,8 @@ pub fn give_config_to_home_owner(path: &Path, home: &Path) -> std::io::Result<()
     if unsafe { libc::geteuid() } != 0 {
         return Ok(());
     }
-    let owner = std::fs::metadata(home)?;
-    if owner.uid() == 0 {
+    let (uid, gid) = home_owner(home)?;
+    if uid == 0 {
         return Ok(());
     }
     // `path` and its parents below `home`. Never through a symlink, and only
@@ -152,7 +160,7 @@ pub fn give_config_to_home_owner(path: &Path, home: &Path) -> std::io::Result<()
             continue;
         };
         if m.uid() == 0 && (m.is_dir() || m.is_file()) {
-            std::os::unix::fs::lchown(p, Some(owner.uid()), Some(owner.gid()))?;
+            std::os::unix::fs::lchown(p, Some(uid), Some(gid))?;
         }
     }
     Ok(())

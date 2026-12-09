@@ -138,7 +138,8 @@ pub fn swap_in(
     Ok(())
 }
 
-const CANCELLED: &str = "Update cancelled.";
+/// The error `install` returns when `Progress::cancel` stopped it.
+pub const CANCELLED: &str = "Update cancelled.";
 
 fn cancelled(progress: &Progress) -> bool {
     progress.cancel.load(Ordering::Relaxed)
@@ -240,7 +241,7 @@ fn install_in(
     let unchanged = "nothing was changed.";
     progress.done.store(0, Ordering::Relaxed);
     progress.total.store(0, Ordering::Relaxed);
-    progress.cancel.store(false, Ordering::Relaxed);
+    // `cancel` is not reset: a Cancel clicked before this thread ran counts.
 
     let sha_file = staging.join("update.zip.sha256");
     download(sha_url, &sha_file, progress, false)?;
@@ -448,8 +449,6 @@ mod tests {
         let sha = dir.join("x.zip.sha256");
         fs::write(&sha, format!("{}  x.zip\n", "a".repeat(64))).unwrap();
         let progress = std::sync::Arc::new(Progress::default());
-        // A stale cancel from an earlier attempt is cleared by install.
-        progress.cancel.store(true, Ordering::Relaxed);
         let writer = {
             let (zip, progress) = (zip.clone(), progress.clone());
             std::thread::spawn(move || {
@@ -482,6 +481,26 @@ mod tests {
             progress.done.load(Ordering::Relaxed) > 0,
             "download never started"
         );
+        assert_eq!(marker(&bundle), "old");
+        assert!(leftovers(&apps).is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A Cancel set before `install` runs is honoured, not cleared.
+    #[test]
+    fn install_cancelled_before_start_changes_nothing() {
+        let dir = temp("cancel-early");
+        let apps = dir.join("Applications");
+        let bundle = apps.join("cheatu.app");
+        app_with_marker(&bundle, "old");
+        let zip = dir.join("x.zip");
+        fs::write(&zip, b"zip").unwrap();
+        let sha = dir.join("x.zip.sha256");
+        fs::write(&sha, format!("{}  x.zip\n", "a".repeat(64))).unwrap();
+        let progress = Progress::default();
+        progress.cancel.store(true, Ordering::Relaxed);
+        let e = install(&local_release(&zip, &sha), &bundle, &progress).unwrap_err();
+        assert_eq!(e, CANCELLED);
         assert_eq!(marker(&bundle), "old");
         assert!(leftovers(&apps).is_empty());
         fs::remove_dir_all(&dir).unwrap();

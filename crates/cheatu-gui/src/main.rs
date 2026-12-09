@@ -386,7 +386,12 @@ impl NextMode {
 }
 
 /// A running `update_install::install`: its progress and its result.
-type UpdateJob = (Arc<update_install::Progress>, Receiver<Result<(), String>>);
+struct UpdateJob {
+    progress: Arc<update_install::Progress>,
+    result: Receiver<Result<(), String>>,
+    /// The version being installed, fixed when the update started.
+    version: String,
+}
 
 /// A question in a small window, waiting for an answer.
 #[derive(Copy, Clone)]
@@ -2532,6 +2537,11 @@ impl CheatuApp {
     /// Carry out what "Save changes?" was asked for. Returns the file dialog
     /// to open, if any.
     fn go_ahead(&mut self, ctx: &eframe::egui::Context, p: Pending) -> Option<DialogPurpose> {
+        // Leaving this process mid-swap could leave the app half replaced.
+        if self.update_job.is_some() && p != Pending::Open {
+            self.status = UPDATE_RUNNING.into();
+            return None;
+        }
         match p {
             Pending::Quit => {
                 self.allow_close = true;
@@ -2600,6 +2610,9 @@ impl CheatuApp {
     /// Why "Restart now" must wait, if it must: a restart would cut a scan
     /// short or stop frozen cheats.
     fn restart_blocked(&self) -> Option<&'static str> {
+        if self.update_job.is_some() {
+            return Some(UPDATE_RUNNING);
+        }
         let searching = self.scanning
             || self.aob_pending.is_some()
             || self.sig_pending.is_some()
@@ -2637,13 +2650,20 @@ impl CheatuApp {
         self.update_error = None;
         match app_bundle::running_bundle().filter(|b| update_install::can_update(b)) {
             Some(bundle) => {
+                // A fresh Progress: no stale Cancel, and a Cancel clicked
+                // before the thread runs still counts.
                 let progress = Arc::new(update_install::Progress::default());
                 let (tx, rx) = mpsc::channel();
                 let p = progress.clone();
+                let version = release.version.clone();
                 std::thread::spawn(move || {
                     let _ = tx.send(update_install::install(&release, &bundle, &p));
                 });
-                self.update_job = Some((progress, rx));
+                self.update_job = Some(UpdateJob {
+                    progress,
+                    result: rx,
+                    version,
+                });
             }
             None => {
                 update::open_url(ctx, &release.page_url);
@@ -2654,22 +2674,21 @@ impl CheatuApp {
 
     /// Takes a finished update's result.
     fn poll_update_job(&mut self) {
-        let Some((progress, rx)) = &self.update_job else {
+        let Some(job) = &self.update_job else {
             return;
         };
-        let result = match rx.try_recv() {
+        let result = match job.result.try_recv() {
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => Err("The update stopped unexpectedly.".into()),
         };
-        let cancelled = progress.cancel.load(Ordering::Relaxed);
-        self.update_job = None;
+        let Some(job) = self.update_job.take() else {
+            return;
+        };
         match result {
-            Ok(()) => {
-                self.updated_to = self.latest_known.as_ref().map(|k| k.version.clone());
-            }
+            Ok(()) => self.updated_to = Some(job.version),
             // Back to the offer; the status bar says it stopped.
-            Err(e) if cancelled => self.status = e,
+            Err(e) if e == update_install::CANCELLED => self.status = e,
             Err(e) => self.update_error = Some(e),
         }
     }
@@ -2773,7 +2792,14 @@ impl eframe::App for CheatuApp {
         self.apply_current_theme(ctx);
 
         // Quitting with unsaved cheats asks first.
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allow_close
+            && self.update_job.is_some()
+        {
+            // Quitting mid-swap could leave the app half replaced.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.status = UPDATE_RUNNING.into();
+        } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             let dirty = self.saved_mark.is_dirty(&self.saved);
             if my_cheats::close_decision(dirty, None) == CloseAction::Ask {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -2940,12 +2966,12 @@ impl eframe::App for CheatuApp {
             let new_text = format!("{}.{}.{}", new.0, new.1, new.2);
             egui::TopBottomPanel::top("update").show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if let Some((progress, _)) = &self.update_job {
+                    if let Some(job) = &self.update_job {
                         ui.spinner();
                         ui.label(download_text(
-                            &new_text,
-                            progress.done.load(Ordering::Relaxed),
-                            progress.total.load(Ordering::Relaxed),
+                            &job.version,
+                            job.progress.done.load(Ordering::Relaxed),
+                            job.progress.total.load(Ordering::Relaxed),
                         ));
                         if ui.button("Cancel").clicked() {
                             action = Some(BarAction::Cancel);
@@ -2998,8 +3024,8 @@ impl eframe::App for CheatuApp {
                 }
                 Some(BarAction::Update) => self.start_update(ctx),
                 Some(BarAction::Cancel) => {
-                    if let Some((progress, _)) = &self.update_job {
-                        progress.cancel.store(true, Ordering::Relaxed);
+                    if let Some(job) = &self.update_job {
+                        job.progress.cancel.store(true, Ordering::Relaxed);
                     }
                 }
                 Some(BarAction::Restart) => {
@@ -4125,7 +4151,9 @@ impl eframe::App for CheatuApp {
             do_elevate = true;
             elevate_for = pid;
         }
-        if do_elevate {
+        if do_elevate && self.update_job.is_some() {
+            self.status = UPDATE_RUNNING.into();
+        } else if do_elevate {
             if privilege::elevation_available() {
                 self.status = format!("Requesting elevation via {}…", privilege::elevation_tool());
                 // Carry the target pid so the elevated instance re-attaches.
@@ -4276,6 +4304,9 @@ impl eframe::App for CheatuApp {
     }
 }
 
+/// Why cheatu won't quit, restart or relaunch right now.
+const UPDATE_RUNNING: &str = "Wait for the update to finish or cancel it.";
+
 /// The update bar's line while `install` runs.
 fn download_text(version: &str, done: u64, total: u64) -> String {
     let mb = |b: u64| b as f64 / 1_000_000.0;
@@ -4290,6 +4321,26 @@ fn download_text(version: &str, done: u64, total: u64) -> String {
             mb(total)
         )
     }
+}
+
+/// Who the relaunched app runs as: `None` = as this process (not root).
+/// As root, never root: the owner of HOME, else of the bundle, else
+/// `SUDO_UID`, else an error (and cheatu stays open).
+fn relaunch_uid(
+    euid: u32,
+    home_owner: Option<u32>,
+    bundle_owner: Option<u32>,
+    sudo_uid: Option<u32>,
+) -> Result<Option<u32>, String> {
+    if euid != 0 {
+        return Ok(None);
+    }
+    [home_owner, bundle_owner, sudo_uid]
+        .into_iter()
+        .flatten()
+        .find(|&uid| uid != 0)
+        .map(Some)
+        .ok_or_else(|| "cheatu can't restart as your user; open it yourself".into())
 }
 
 /// `open -n <bundle>`; as `uid` (in that user's login session) when given.
@@ -4315,12 +4366,14 @@ fn relaunch() -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
     let bundle = app_bundle::running_bundle().ok_or("cheatu is not running from an app")?;
     // SAFETY: geteuid has no preconditions.
-    let uid = if unsafe { libc::geteuid() } == 0 {
-        let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-        let owner = std::fs::metadata(&home)
-            .map_err(|e| format!("cannot read {}: {e}", Path::new(&home).display()))?
-            .uid();
-        (owner != 0).then_some(owner)
+    let euid = unsafe { libc::geteuid() };
+    let uid = if euid == 0 {
+        let home_owner = std::env::var_os("HOME")
+            .and_then(|h| settings::home_owner(Path::new(&h)).ok())
+            .map(|(uid, _)| uid);
+        let bundle_owner = std::fs::metadata(&bundle).ok().map(|m| m.uid());
+        let sudo_uid = std::env::var("SUDO_UID").ok().and_then(|u| u.parse().ok());
+        relaunch_uid(euid, home_owner, bundle_owner, sudo_uid)?
     } else {
         None
     };
@@ -4465,7 +4518,7 @@ mod tests {
             assert!(app.announced_version().is_some());
         }
         app.update_later = true;
-        assert!(!app.announced_version().is_some());
+        assert!(app.announced_version().is_none());
         assert_eq!(app.settings().latest_known, Some(known("99.0.0")));
     }
 
@@ -4654,6 +4707,86 @@ mod tests {
                 "-n",
                 "/Applications/cheatu.app"
             ]
+        );
+    }
+
+    #[test]
+    fn relaunch_never_runs_as_root() {
+        assert_eq!(relaunch_uid(501, Some(0), Some(0), None), Ok(None));
+        assert_eq!(relaunch_uid(0, Some(501), Some(502), None), Ok(Some(501)));
+        assert_eq!(relaunch_uid(0, Some(0), Some(501), None), Ok(Some(501)));
+        assert_eq!(relaunch_uid(0, None, Some(0), Some(503)), Ok(Some(503)));
+        assert!(relaunch_uid(0, Some(0), Some(0), Some(0)).is_err());
+        assert!(relaunch_uid(0, None, None, None).is_err());
+    }
+
+    /// A running install blocks quitting, restarting and relaunching.
+    #[test]
+    fn running_update_blocks_restart() {
+        let (_tx, rx) = mpsc::channel();
+        let mut app = CheatuApp {
+            update_job: Some(UpdateJob {
+                progress: Arc::default(),
+                result: rx,
+                version: "9.9.9".into(),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(app.restart_blocked(), Some(UPDATE_RUNNING));
+        assert!(!app.request_restart());
+        assert!(app.confirm.is_none());
+    }
+
+    /// The installed version is the one started, whatever a later check saw.
+    #[test]
+    fn update_result_uses_the_started_version() {
+        let (tx, rx) = mpsc::channel();
+        let mut app = CheatuApp {
+            latest_known: Some(known("99.0.0")),
+            update_job: Some(UpdateJob {
+                progress: Arc::default(),
+                result: rx,
+                version: "9.9.9".into(),
+            }),
+            ..Default::default()
+        };
+        tx.send(Ok(())).unwrap();
+        app.poll_update_job();
+        assert!(app.update_job.is_none());
+        assert_eq!(app.updated_to.as_deref(), Some("9.9.9"));
+    }
+
+    /// Cancel is told by the error, not by a flag set too late.
+    #[test]
+    fn cancelled_update_returns_to_the_offer() {
+        let (tx, rx) = mpsc::channel();
+        let mut app = CheatuApp {
+            update_job: Some(UpdateJob {
+                progress: Arc::default(),
+                result: rx,
+                version: "9.9.9".into(),
+            }),
+            ..Default::default()
+        };
+        tx.send(Err(update_install::CANCELLED.into())).unwrap();
+        app.poll_update_job();
+        assert_eq!(app.update_error, None);
+        assert_eq!(app.status, update_install::CANCELLED);
+        // A real failure, even after Cancel was clicked, is shown.
+        let (tx, rx) = mpsc::channel();
+        let progress = Arc::new(update_install::Progress::default());
+        progress.cancel.store(true, Ordering::Relaxed);
+        app.update_job = Some(UpdateJob {
+            progress,
+            result: rx,
+            version: "9.9.9".into(),
+        });
+        tx.send(Err("Could not replace the app (x).".into()))
+            .unwrap();
+        app.poll_update_job();
+        assert_eq!(
+            app.update_error.as_deref(),
+            Some("Could not replace the app (x).")
         );
     }
 
